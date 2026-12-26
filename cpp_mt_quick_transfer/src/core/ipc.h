@@ -37,6 +37,31 @@ std::vector<std::wstring> read_path_list_file(const std::wstring& file_path, boo
 bool get_direct_takeover_mode();
 void set_direct_takeover_mode(bool enabled);
 
+// Persistent receiver settings (HKCU\Software\MTQuickTransfer)
+std::wstring get_default_save_dir();
+std::wstring get_save_dir();
+void         set_save_dir(const std::wstring& dir);
+bool         get_auto_receive_enabled();
+void         set_auto_receive_enabled(bool enabled);
+
+// Permanent receive whitelist (%LOCALAPPDATA%\MTQuickTransfer\whitelist.tsv)
+struct WhitelistedDevice {
+    std::string fingerprint;
+    std::string name;
+    std::string device_type = "unknown";
+    std::string added_at;
+};
+
+std::wstring                   get_whitelist_path();
+std::vector<WhitelistedDevice> load_whitelist();
+bool                           save_whitelist(const std::vector<WhitelistedDevice>& items);
+bool                           is_device_whitelisted(const std::string& fingerprint);
+bool                           add_device_to_whitelist(const std::string& fingerprint,
+                                                       const std::string& name,
+                                                       const std::string& device_type = "unknown");
+bool                           remove_device_from_whitelist(const std::string& fingerprint);
+bool                           clear_whitelist();
+
 // Named Pipe IPC server (runs inside main GUI / tray process, cross-IL accessible by Explorer)
 class IpcServer {
 public:

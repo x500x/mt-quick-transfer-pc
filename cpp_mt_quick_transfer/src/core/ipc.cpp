@@ -8,6 +8,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -128,6 +129,203 @@ void set_direct_takeover_mode(bool enabled) {
         RegSetValueExW(hk, L"DirectTakeover", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), sizeof(v));
         RegCloseKey(hk);
     }
+}
+
+std::wstring get_default_save_dir() {
+    wchar_t* dl = nullptr;
+    std::wstring dir;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &dl)) && dl) {
+        dir = std::wstring(dl) + L"\\MTQuickTransfer";
+        CoTaskMemFree(dl);
+    } else {
+        dir = get_app_data_dir() + L"\\Received";
+    }
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    return dir;
+}
+
+std::wstring get_save_dir() {
+    wchar_t buf[32768]{};
+    DWORD cb = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, REG_APP_SUBKEY, L"SaveDir",
+                     RRF_RT_REG_SZ, nullptr, buf, &cb) == ERROR_SUCCESS && buf[0] != L'\0') {
+        std::wstring dir(buf);
+        while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+        SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+        return dir;
+    }
+    return get_default_save_dir();
+}
+
+void set_save_dir(const std::wstring& dir) {
+    if (dir.empty()) return;
+    std::wstring clean = dir;
+    while (clean.size() > 3 && (clean.back() == L'\\' || clean.back() == L'/')) clean.pop_back();
+    SHCreateDirectoryExW(nullptr, clean.c_str(), nullptr);
+    reg_set_sz(HKEY_CURRENT_USER, REG_APP_SUBKEY, L"SaveDir", clean);
+}
+
+bool get_auto_receive_enabled() {
+    DWORD val = 1;
+    DWORD cb = sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER, REG_APP_SUBKEY, L"AutoReceive",
+                     RRF_RT_REG_DWORD, nullptr, &val, &cb) == ERROR_SUCCESS) {
+        return val != 0;
+    }
+    return true; // Default ON so mobile MT Manager can discover this PC immediately!
+}
+
+void set_auto_receive_enabled(bool enabled) {
+    HKEY hk = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_APP_SUBKEY, 0, nullptr, 0, KEY_WRITE, nullptr, &hk, nullptr) == ERROR_SUCCESS) {
+        DWORD v = enabled ? 1u : 0u;
+        RegSetValueExW(hk, L"AutoReceive", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), sizeof(v));
+        RegCloseKey(hk);
+    }
+}
+
+namespace {
+
+std::mutex g_whitelist_mtx;
+
+std::string current_local_timestamp() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u:%02u",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return buf;
+}
+
+std::vector<WhitelistedDevice> load_whitelist_unlocked() {
+    std::vector<WhitelistedDevice> result;
+    std::wstring path = get_app_data_dir() + L"\\whitelist.tsv";
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return result;
+
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 4 * 1024 * 1024) {
+        CloseHandle(h);
+        return result;
+    }
+    std::string content(static_cast<size_t>(sz.QuadPart), '\0');
+    DWORD got = 0;
+    ReadFile(h, content.data(), static_cast<DWORD>(content.size()), &got, nullptr);
+    CloseHandle(h);
+    content.resize(got);
+
+    std::istringstream iss(content);
+    std::string line;
+    while (std::getline(iss, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        auto parts = split_tabs(line);
+        if (parts.size() < 2) continue;
+        if (!is_valid_fingerprint(parts[0])) continue;
+        WhitelistedDevice d;
+        d.fingerprint = parts[0];
+        d.name = parts[1].empty() ? "未知设备" : parts[1];
+        d.device_type = parts.size() > 2 ? normalize_device_type(parts[2]) : "unknown";
+        d.added_at = parts.size() > 3 ? parts[3] : "";
+        result.push_back(std::move(d));
+    }
+    return result;
+}
+
+bool save_whitelist_unlocked(const std::vector<WhitelistedDevice>& items) {
+    std::wstring target = get_app_data_dir() + L"\\whitelist.tsv";
+    std::wstring tmp = target + L".tmp";
+
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+
+    std::ostringstream oss;
+    oss << "#MTQT_WHITELIST_V1\n";
+    for (const auto& d : items) {
+        if (!is_valid_fingerprint(d.fingerprint)) continue;
+        oss << escape_tsv(d.fingerprint) << '\t'
+            << escape_tsv(d.name) << '\t'
+            << escape_tsv(normalize_device_type(d.device_type)) << '\t'
+            << escape_tsv(d.added_at) << '\n';
+    }
+    std::string content = oss.str();
+    DWORD written = 0;
+    BOOL ok = WriteFile(h, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+    CloseHandle(h);
+    if (!ok || written != content.size()) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+}
+
+} // namespace
+
+std::wstring get_whitelist_path() {
+    return get_app_data_dir() + L"\\whitelist.tsv";
+}
+
+std::vector<WhitelistedDevice> load_whitelist() {
+    std::lock_guard<std::mutex> lk(g_whitelist_mtx);
+    return load_whitelist_unlocked();
+}
+
+bool save_whitelist(const std::vector<WhitelistedDevice>& items) {
+    std::lock_guard<std::mutex> lk(g_whitelist_mtx);
+    return save_whitelist_unlocked(items);
+}
+
+bool is_device_whitelisted(const std::string& fingerprint) {
+    if (!is_valid_fingerprint(fingerprint)) return false;
+    std::lock_guard<std::mutex> lk(g_whitelist_mtx);
+    auto items = load_whitelist_unlocked();
+    for (const auto& d : items) {
+        if (d.fingerprint == fingerprint) return true;
+    }
+    return false;
+}
+
+bool add_device_to_whitelist(const std::string& fingerprint,
+                             const std::string& name,
+                             const std::string& device_type) {
+    if (!is_valid_fingerprint(fingerprint)) return false;
+    std::lock_guard<std::mutex> lk(g_whitelist_mtx);
+    auto items = load_whitelist_unlocked();
+    std::string clean_name = sanitize_device_name(name);
+    std::string clean_type = normalize_device_type(device_type);
+    for (auto& d : items) {
+        if (d.fingerprint == fingerprint) {
+            d.name = clean_name;
+            d.device_type = clean_type;
+            if (d.added_at.empty()) d.added_at = current_local_timestamp();
+            return save_whitelist_unlocked(items);
+        }
+    }
+    WhitelistedDevice d;
+    d.fingerprint = fingerprint;
+    d.name = clean_name;
+    d.device_type = clean_type;
+    d.added_at = current_local_timestamp();
+    items.push_back(std::move(d));
+    return save_whitelist_unlocked(items);
+}
+
+bool remove_device_from_whitelist(const std::string& fingerprint) {
+    if (fingerprint.empty()) return false;
+    std::lock_guard<std::mutex> lk(g_whitelist_mtx);
+    auto items = load_whitelist_unlocked();
+    size_t before = items.size();
+    items.erase(std::remove_if(items.begin(), items.end(), [&](const WhitelistedDevice& d) {
+        return d.fingerprint == fingerprint;
+    }), items.end());
+    if (items.size() == before) return false;
+    return save_whitelist_unlocked(items);
+}
+
+bool clear_whitelist() {
+    std::lock_guard<std::mutex> lk(g_whitelist_mtx);
+    return save_whitelist_unlocked({});
 }
 
 bool save_peers_cache(const std::vector<PeerEndpoint>& peers) {

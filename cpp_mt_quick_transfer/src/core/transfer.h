@@ -119,6 +119,9 @@ public:
     void set_on_progress(ProgressCallback cb) { on_progress_ = std::move(cb); }
     void set_on_complete(CompleteCallback cb) { on_complete_ = std::move(cb); }
 
+    void         set_save_dir(const std::wstring& dir);
+    std::wstring save_dir() const;
+
     uint16_t    start(std::string* err = nullptr);
     void        stop();
     bool        is_running() const { return running_.load(); }
@@ -138,6 +141,7 @@ private:
                                std::string& out_err);
 
     std::shared_ptr<TransferIdentity>      identity_;
+    mutable std::mutex                     save_dir_mtx_;
     std::wstring                           save_dir_;
     std::string                            device_name_;
     std::string                            device_type_;

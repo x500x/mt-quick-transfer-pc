@@ -58,6 +58,7 @@ add_executable(MTQuickTransfer WIN32
     src/app/app.rc
     src/app/app.manifest
 )
+set_source_files_properties(src/app/app.rc PROPERTIES COMPILE_OPTIONS "/c65001")
 target_include_directories(MTQuickTransfer PRIVATE src)
 target_link_libraries(MTQuickTransfer PRIVATE
     mtqt_core

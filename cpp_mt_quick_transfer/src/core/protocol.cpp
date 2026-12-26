@@ -713,6 +713,20 @@ std::vector<std::string> get_local_ipv4_addresses() {
     return out;
 }
 
+std::vector<std::string> get_preferred_lan_ipv4_addresses() {
+    std::vector<std::string> physical;
+    std::vector<std::string> all;
+    for (const auto& info : get_lan_interfaces()) {
+        if (std::find(all.begin(), all.end(), info.ip) == all.end()) {
+            all.push_back(info.ip);
+        }
+        if (!info.is_virtual && std::find(physical.begin(), physical.end(), info.ip) == physical.end()) {
+            physical.push_back(info.ip);
+        }
+    }
+    return !physical.empty() ? physical : all;
+}
+
 std::vector<std::string> get_broadcast_targets() {
     std::vector<std::string> out;
     for (const auto& info : get_lan_interfaces()) {

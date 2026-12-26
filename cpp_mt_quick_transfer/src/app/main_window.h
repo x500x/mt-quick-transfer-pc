@@ -17,6 +17,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -61,6 +62,11 @@ private:
     void remove_tray();
     void show_tray_menu();
     void update_tray_tooltip();
+    void show_tray_balloon(const std::wstring& title, const std::wstring& text);
+
+    bool start_receiver(bool show_qr_after = false);
+    void stop_receiver();
+    void reload_whitelist_cache();
 
     void start_lan_scan(bool silent = false);
     void update_peers_list(std::vector<PeerEndpoint> peers);
@@ -76,6 +82,8 @@ private:
     void on_qr_decoded(const std::string& qr_text, const std::vector<std::wstring>& override_paths);
     void on_pairing_or_ip(const std::vector<std::wstring>& override_paths);
     void on_toggle_receive_mode();
+    void show_receive_menu(RECT btn_rect);
+    void on_open_settings();
     void on_toggle_shell_extension();
     void on_pick_files_to_queue();
     void on_pick_folder_to_queue();
@@ -99,6 +107,9 @@ private:
     ContinuousPeerMonitor                  peer_monitor_;
     std::unique_ptr<QuickTransferReceiver> receiver_;
     std::wstring                           save_dir_;
+    std::set<std::string>                  whitelisted_fps_;
+    std::mutex                             auto_acc_mtx_;
+    std::set<std::string>                  auto_accepted_ids_;
 
     // Peer discovery state
     std::mutex                             peers_mtx_;

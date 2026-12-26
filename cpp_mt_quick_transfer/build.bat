@@ -14,7 +14,7 @@ if exist "%~dp0build\CMakeCache.txt" (
     if errorlevel 1 rmdir /s /q "%~dp0build"
 )
 
-cmake -S "%~dp0." -B "%~dp0build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+cmake -S "%~dp0." -B "%~dp0build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_CXX_FLAGS="/utf-8"
 if errorlevel 1 exit /b 1
 cmake --build "%~dp0build" --parallel
 if errorlevel 1 exit /b 1

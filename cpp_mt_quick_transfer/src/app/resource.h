@@ -21,8 +21,10 @@
 #define IDM_TRAY_RESCAN       40003
 #define IDM_TRAY_RECV         40004
 #define IDM_TRAY_SHELL        40005
-#define IDM_TRAY_TAKEOVER     40007
 #define IDM_TRAY_EXIT         40006
+#define IDM_TRAY_TAKEOVER     40007
+#define IDM_TRAY_SETTINGS     40008
+#define IDM_TRAY_OPEN_SAVEDIR 40009
 
 #define IDM_QR_SCREEN         40101
 #define IDM_QR_WEBCAM         40102
@@ -30,9 +32,15 @@
 #define IDM_QR_FILE           40104
 #define IDM_QR_TEXT           40105
 
+#define IDM_RECV_SHOW_QR      40151
+#define IDM_RECV_OPEN_DIR     40152
+#define IDM_RECV_SETTINGS     40153
+#define IDM_RECV_TOGGLE       40154
+
 #define IDM_PEER_SEND_QUEUED  40201
 #define IDM_PEER_SEND_FILES   40202
 #define IDM_PEER_SEND_FOLDER  40203
 #define IDM_PEER_SEND_TEXT    40204
 #define IDM_PEER_SET_DEFAULT  40205
 #define IDM_PEER_COPY_ADDR    40206
+#define IDM_PEER_WHITELIST    40207

@@ -57,16 +57,22 @@ public:
 
     bool start();
     void stop();
+    void handle_query(const uint8_t* pkt, size_t len, const sockaddr_in& from);
 
 private:
-    void send_announce(uint32_t ttl);
+    void send_announce(uint32_t ttl, const sockaddr_in* unicast_to = nullptr,
+                       uint16_t txid = 0, bool clear_cache_flush = false);
     void loop();
 
     uint16_t          tcp_port_ = 0;
     std::string       device_name_;
     std::string       fingerprint_;
     std::string       device_type_;
+    std::string       instance_lower_;
+    std::string       host_lower_;
     SOCKET            sock_ = INVALID_SOCKET;
+    std::mutex        reply_mtx_;
+    std::chrono::steady_clock::time_point last_mcast_reply_{};
     std::atomic<bool> stop_{ false };
     std::thread       thread_;
 };

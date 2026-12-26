@@ -151,6 +151,7 @@ bool                      is_allowed_lan_address(const std::string& ip);
 std::vector<LanInterface> get_lan_interfaces();
 std::vector<std::string>  get_lan_arp_neighbors(uint32_t if_index = 0);
 std::vector<std::string>  get_local_ipv4_addresses();
+std::vector<std::string>  get_preferred_lan_ipv4_addresses();
 std::vector<std::string>  get_broadcast_targets();
 std::string               get_default_device_name();
 std::string               format_bytes(int64_t bytes);

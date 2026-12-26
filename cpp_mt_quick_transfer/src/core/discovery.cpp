@@ -109,9 +109,11 @@ std::vector<uint8_t> build_mdns_query(bool request_unicast = false) {
 
 std::vector<uint8_t> build_mdns_announce(uint16_t tcp_port, const std::string& name,
                                          const std::string& fp, const std::string& dtype,
-                                         const std::vector<std::string>& ips, uint32_t ttl) {
+                                         const std::vector<std::string>& ips, uint32_t ttl,
+                                         uint16_t txid = 0, bool clear_cache_flush = false) {
     std::string inst = "MT-" + fp.substr(0, 20) + "." + MDNS_SERVICE_TYPE;
     std::string host = "mt-" + fp.substr(0, 12) + ".local.";
+    uint16_t unique_class = clear_cache_flush ? 0x0001 : 0x8001;
 
     std::vector<uint8_t> txt;
     auto add_kv = [&](const std::string& k, const std::string& v) {
@@ -137,30 +139,55 @@ std::vector<uint8_t> build_mdns_announce(uint16_t tcp_port, const std::string& n
         rrs.push_back(std::move(rr));
     };
 
-    append_rr(MDNS_SERVICE_TYPE, 12, 1, dns_encode_name(inst)); // PTR
+    append_rr(MDNS_SERVICE_TYPE, 12, 0x0001, dns_encode_name(inst)); // PTR (shared record, never cache-flush)
     {
         std::vector<uint8_t> srv;
         put_be16(srv, 0); put_be16(srv, 0); put_be16(srv, tcp_port);
         auto hn = dns_encode_name(host);
         srv.insert(srv.end(), hn.begin(), hn.end());
-        append_rr(inst, 33, 0x8001, srv); // SRV
+        append_rr(inst, 33, unique_class, srv); // SRV
     }
-    append_rr(inst, 16, 0x8001, txt); // TXT
+    append_rr(inst, 16, unique_class, txt); // TXT
     for (const auto& ip : ips) {
         in_addr a{};
         if (inet_pton(AF_INET, ip.c_str(), &a) == 1) {
             std::vector<uint8_t> rdata(4);
             std::memcpy(rdata.data(), &a.S_un.S_addr, 4);
-            append_rr(host, 1, 0x8001, rdata); // A
+            append_rr(host, 1, unique_class, rdata); // A
         }
     }
 
     std::vector<uint8_t> pkt;
-    put_be16(pkt, 0); put_be16(pkt, 0x8400);
+    put_be16(pkt, txid); put_be16(pkt, 0x8400);
     put_be16(pkt, 0); put_be16(pkt, (uint16_t)rrs.size());
     put_be16(pkt, 0); put_be16(pkt, 0);
     for (const auto& rr : rrs) pkt.insert(pkt.end(), rr.begin(), rr.end());
     return pkt;
+}
+
+// Process-wide registry so ContinuousPeerMonitor's port-5353 socket also forwards
+// incoming mDNS queries to active MdnsDiscoveryResponders (eliminates Winsock port-5353 contention!)
+std::mutex                            g_mdns_resp_mtx;
+std::vector<MdnsDiscoveryResponder*>  g_mdns_responders;
+
+void register_mdns_responder(MdnsDiscoveryResponder* r) {
+    std::lock_guard<std::mutex> lk(g_mdns_resp_mtx);
+    if (std::find(g_mdns_responders.begin(), g_mdns_responders.end(), r) == g_mdns_responders.end()) {
+        g_mdns_responders.push_back(r);
+    }
+}
+
+void unregister_mdns_responder(MdnsDiscoveryResponder* r) {
+    std::lock_guard<std::mutex> lk(g_mdns_resp_mtx);
+    g_mdns_responders.erase(std::remove(g_mdns_responders.begin(), g_mdns_responders.end(), r),
+                            g_mdns_responders.end());
+}
+
+void dispatch_mdns_query_to_responders(const uint8_t* pkt, size_t len, const sockaddr_in& from) {
+    std::lock_guard<std::mutex> lk(g_mdns_resp_mtx);
+    for (auto* r : g_mdns_responders) {
+        if (r) r->handle_query(pkt, len, from);
+    }
 }
 
 std::vector<PeerEndpoint> parse_mdns_response(const uint8_t* pkt, size_t len, const std::string& src_ip,
@@ -442,6 +469,8 @@ uint16_t UdpDiscoveryResponder::start() {
         SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (s == INVALID_SOCKET) continue;
         disable_udp_connreset(s);
+        BOOL bcast = TRUE;
+        setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char*)&bcast, sizeof(bcast));
         sockaddr_in sin{};
         sin.sin_family = AF_INET;
         sin.sin_addr.S_un.S_addr = INADDR_ANY;
@@ -514,7 +543,10 @@ MdnsDiscoveryResponder::MdnsDiscoveryResponder(uint16_t tcp_port, std::string de
     : tcp_port_(tcp_port),
       device_name_(sanitize_device_name(device_name)),
       fingerprint_(std::move(fingerprint)),
-      device_type_(normalize_device_type(device_type)) {}
+      device_type_(normalize_device_type(device_type)) {
+    instance_lower_ = to_lower_ascii("MT-" + fingerprint_.substr(0, 20) + "." + MDNS_SERVICE_TYPE);
+    host_lower_ = to_lower_ascii("mt-" + fingerprint_.substr(0, 12) + ".local.");
+}
 
 MdnsDiscoveryResponder::~MdnsDiscoveryResponder() {
     stop();
@@ -525,67 +557,140 @@ bool MdnsDiscoveryResponder::start() {
     auto ifaces = get_lan_interfaces();
     SOCKET s = create_multicast_mdns_socket(ifaces);
     if (s == INVALID_SOCKET) return false;
-    DWORD rto = 400;
+    DWORD rto = 250;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rto, sizeof(rto));
     sock_ = s;
     stop_.store(false);
+    last_mcast_reply_ = std::chrono::steady_clock::now() - std::chrono::seconds(2);
+    register_mdns_responder(this);
     thread_ = std::thread(&MdnsDiscoveryResponder::loop, this);
     return true;
 }
 
-void MdnsDiscoveryResponder::send_announce(uint32_t ttl) {
+void MdnsDiscoveryResponder::send_announce(uint32_t ttl, const sockaddr_in* unicast_to,
+                                           uint16_t txid, bool clear_cache_flush) {
+    std::lock_guard<std::mutex> lk(reply_mtx_);
     if (sock_ == INVALID_SOCKET) return;
     auto ifaces = get_lan_interfaces();
-    std::vector<std::string> ips;
-    for (const auto& i : ifaces) {
-        if (!i.is_virtual) ips.push_back(i.ip);
-    }
-    if (ips.empty()) ips = get_local_ipv4_addresses();
+    auto ips = get_preferred_lan_ipv4_addresses();
     if (ips.empty()) return;
-    auto pkt = build_mdns_announce(tcp_port_, device_name_, fingerprint_, device_type_, ips, ttl);
-    send_mdns_on_interfaces(sock_, pkt, ifaces);
+
+    auto mcast_pkt = build_mdns_announce(tcp_port_, device_name_, fingerprint_, device_type_, ips, ttl, 0, false);
+    send_mdns_on_interfaces(sock_, mcast_pkt, ifaces);
+
+    if (unicast_to != nullptr && ttl > 0) {
+        auto ucast_pkt = (txid == 0 && !clear_cache_flush)
+            ? mcast_pkt
+            : build_mdns_announce(tcp_port_, device_name_, fingerprint_, device_type_, ips, ttl, txid, clear_cache_flush);
+        sendto(sock_, (const char*)ucast_pkt.data(), (int)ucast_pkt.size(), 0,
+               (const sockaddr*)unicast_to, sizeof(sockaddr_in));
+    }
+}
+
+void MdnsDiscoveryResponder::handle_query(const uint8_t* buf, size_t n, const sockaddr_in& from) {
+    if (stop_.load() || n < 12) return;
+    uint16_t txid = get_be16(buf);
+    uint16_t flags = get_be16(buf + 2);
+    if (flags & 0x8000u) return; // response, not a query
+
+    uint16_t qd = get_be16(buf + 4);
+    size_t off = 12;
+    bool matched = false;
+    bool qu_requested = false;
+    std::string suffix = std::string(".") + MDNS_SERVICE_TYPE;
+
+    for (uint16_t i = 0; i < qd; ++i) {
+        std::string qn;
+        if (!dns_decode_name(buf, n, off, qn) || off + 4 > n) break;
+        uint16_t qclass = get_be16(buf + off + 2);
+        off += 4;
+        std::string lq = to_lower_ascii(qn);
+        if (lq == MDNS_SERVICE_TYPE ||
+            lq == "_services._dns-sd._udp.local." ||
+            lq == instance_lower_ ||
+            lq == host_lower_ ||
+            (lq.size() > suffix.size() && lq.compare(lq.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+            matched = true;
+            if ((qclass & 0x8000u) != 0) qu_requested = true;
+        }
+    }
+    if (!matched) return;
+
+    char ipStr[INET_ADDRSTRLEN]{};
+    inet_ntop(AF_INET, &from.sin_addr, ipStr, sizeof(ipStr));
+    if (!is_allowed_lan_address(ipStr)) return;
+
+    bool legacy_port = (ntohs(from.sin_port) != MDNS_PORT);
+    bool do_unicast = qu_requested || legacy_port || true; // Also unicast-reply to beat AP multicast filtering
+
+    auto now = std::chrono::steady_clock::now();
+    bool do_mcast = false;
+    {
+        std::lock_guard<std::mutex> lk(reply_mtx_);
+        if (now - last_mcast_reply_ >= std::chrono::milliseconds(150)) {
+            last_mcast_reply_ = now;
+            do_mcast = true;
+        }
+    }
+
+    if (do_mcast) {
+        send_announce(120, do_unicast ? &from : nullptr, legacy_port ? txid : 0, legacy_port);
+    } else if (do_unicast) {
+        std::lock_guard<std::mutex> lk(reply_mtx_);
+        if (sock_ == INVALID_SOCKET) return;
+        auto ips = get_preferred_lan_ipv4_addresses();
+        if (ips.empty()) return;
+        auto pkt = build_mdns_announce(tcp_port_, device_name_, fingerprint_, device_type_,
+                                       ips, 120, legacy_port ? txid : 0, legacy_port);
+        sendto(sock_, (const char*)pkt.data(), (int)pkt.size(), 0,
+               (const sockaddr*)&from, sizeof(sockaddr_in));
+    }
 }
 
 void MdnsDiscoveryResponder::loop() {
+    // RFC 6762 startup bursts (0ms, +350ms, +1100ms) + periodic 4s proactive re-announce
+    auto start_t = std::chrono::steady_clock::now();
     send_announce(120);
-    auto last_reply = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    int startup_stage = 0; // 0 -> +350ms, 1 -> +1100ms, 2 -> every 4000ms
+    auto next_announce = start_t + std::chrono::milliseconds(350);
+
     uint8_t buf[4096];
-    std::string suffix = std::string(".") + MDNS_SERVICE_TYPE;
     while (!stop_.load()) {
+        auto now = std::chrono::steady_clock::now();
+        if (now >= next_announce) {
+            send_announce(120);
+            if (startup_stage == 0) {
+                startup_stage = 1;
+                next_announce = now + std::chrono::milliseconds(750);
+            } else {
+                startup_stage = 2;
+                next_announce = now + std::chrono::milliseconds(4000);
+            }
+        }
         sockaddr_in from{};
         int fromLen = sizeof(from);
         int n = recvfrom(sock_, (char*)buf, sizeof(buf), 0, (sockaddr*)&from, &fromLen);
-        if (n < 12) continue;
-        uint16_t flags = get_be16(buf + 2);
-        if (flags & 0x8000u) continue;
-        uint16_t qd = get_be16(buf + 4);
-        size_t off = 12;
-        bool matched = false;
-        for (uint16_t i = 0; i < qd; ++i) {
-            std::string qn;
-            if (!dns_decode_name(buf, (size_t)n, off, qn) || off + 4 > (size_t)n) break;
-            off += 4;
-            std::string lq = to_lower_ascii(qn);
-            if (lq == MDNS_SERVICE_TYPE ||
-                (lq.size() > suffix.size() && lq.compare(lq.size() - suffix.size(), suffix.size(), suffix) == 0)) {
-                matched = true;
-                break;
-            }
-        }
-        auto now = std::chrono::steady_clock::now();
-        if (matched && now - last_reply >= std::chrono::milliseconds(200)) {
-            last_reply = now;
-            send_announce(120);
+        if (n >= 12) {
+            handle_query(buf, (size_t)n, from);
         }
     }
 }
 
 void MdnsDiscoveryResponder::stop() {
     stop_.store(true);
-    if (sock_ != INVALID_SOCKET) {
-        send_announce(0);
-        closesocket(sock_);
-        sock_ = INVALID_SOCKET;
+    unregister_mdns_responder(this);
+    {
+        std::lock_guard<std::mutex> lk(reply_mtx_);
+        if (sock_ != INVALID_SOCKET) {
+            auto ifaces = get_lan_interfaces();
+            auto ips = get_preferred_lan_ipv4_addresses();
+            if (!ips.empty()) {
+                auto pkt = build_mdns_announce(tcp_port_, device_name_, fingerprint_, device_type_, ips, 0, 0, false);
+                send_mdns_on_interfaces(sock_, pkt, ifaces);
+            }
+            closesocket(sock_);
+            sock_ = INVALID_SOCKET;
+        }
     }
     if (thread_.joinable()) thread_.join();
 }
@@ -1088,6 +1193,12 @@ void ContinuousPeerMonitor::passive_mdns_loop() {
         int fromLen = sizeof(from);
         int n = recvfrom(s, (char*)buf, sizeof(buf), 0, (sockaddr*)&from, &fromLen);
         if (n < 12) continue;
+        uint16_t flags = get_be16(buf + 2);
+        if ((flags & 0x8000u) == 0) {
+            // Forward incoming mDNS queries to our active receiver responders so Winsock port-5353 sharing never starves them
+            dispatch_mdns_query_to_responders(buf, (size_t)n, from);
+            continue;
+        }
         char ipStr[INET_ADDRSTRLEN]{};
         inet_ntop(AF_INET, &from.sin_addr, ipStr, sizeof(ipStr));
         std::vector<std::string> goodbyes;

@@ -860,11 +860,24 @@ QuickTransferReceiver::~QuickTransferReceiver() {
     stop();
 }
 
+void QuickTransferReceiver::set_save_dir(const std::wstring& dir) {
+    if (dir.empty()) return;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    std::lock_guard<std::mutex> lk(save_dir_mtx_);
+    save_dir_ = dir;
+}
+
+std::wstring QuickTransferReceiver::save_dir() const {
+    std::lock_guard<std::mutex> lk(save_dir_mtx_);
+    return save_dir_;
+}
+
 uint16_t QuickTransferReceiver::start(std::string* err) {
     if (running_.load()) return listen_port_;
     ensure_winsock_init();
     std::error_code ec;
-    fs::create_directories(save_dir_, ec);
+    fs::create_directories(save_dir(), ec);
 
     SOCKET srv = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (srv == INVALID_SOCKET) {
@@ -918,7 +931,7 @@ void QuickTransferReceiver::stop() {
 
 std::string QuickTransferReceiver::get_qr_payload() const {
     if (!listen_port_ || !identity_) return {};
-    return encode_qr_payload(identity_->fingerprint(), listen_port_, get_local_ipv4_addresses(), device_name_);
+    return encode_qr_payload(identity_->fingerprint(), listen_port_, get_preferred_lan_ipv4_addresses(), device_name_);
 }
 
 void QuickTransferReceiver::accept_loop() {
@@ -1132,8 +1145,9 @@ bool QuickTransferReceiver::receive_manifest_and_files(SchannelSocket& ctrl_conn
                                                        const TransferOffer& offer,
                                                        std::vector<ManifestEntry>& entries,
                                                        std::string& out_err) {
+    std::wstring cur_save_dir = save_dir();
     std::error_code ec;
-    fs::create_directories(save_dir_, ec);
+    fs::create_directories(cur_save_dir, ec);
     entries.clear();
     entries.reserve((size_t)offer.entry_count);
     std::map<std::string, size_t> by_path;
@@ -1160,7 +1174,7 @@ bool QuickTransferReceiver::receive_manifest_and_files(SchannelSocket& ctrl_conn
         size_t slash = e.rel_path.rfind('/');
         fs::path dst;
         if (slash == std::string::npos) {
-            dst = unique_dest_top_path(fs::path(save_dir_), utf8_to_wide(e.rel_path), e.is_dir);
+            dst = unique_dest_top_path(fs::path(cur_save_dir), utf8_to_wide(e.rel_path), e.is_dir);
         } else {
             std::string parentRel = e.rel_path.substr(0, slash);
             auto it = by_path.find(parentRel);
