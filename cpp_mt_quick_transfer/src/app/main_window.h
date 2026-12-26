@@ -96,8 +96,11 @@ private:
     std::string                            device_name_;
     HWND                                   hwnd_ = nullptr;
     HICON                                  app_icon_ = nullptr;
+    HICON                                  tray_icon_ = nullptr;
     NOTIFYICONDATAW                        nid_{};
+    UINT                                   wm_taskbar_created_ = 0;
     bool                                   tray_added_ = false;
+    bool                                   shown_tray_hint_ = false;
     bool                                   really_exiting_ = false;
 
     DropTargetImpl*                        drop_target_ = nullptr;

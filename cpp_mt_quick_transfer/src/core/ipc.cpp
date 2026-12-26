@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cwctype>
 #include <fstream>
 #include <sstream>
 
@@ -182,6 +183,82 @@ void set_auto_receive_enabled(bool enabled) {
         RegSetValueExW(hk, L"AutoReceive", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), sizeof(v));
         RegCloseKey(hk);
     }
+}
+
+bool get_autostart_enabled() {
+    wchar_t buf[2048]{};
+    DWORD cb = sizeof(buf);
+    return RegGetValueW(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                        L"MTQuickTransfer",
+                        RRF_RT_REG_SZ, nullptr, buf, &cb) == ERROR_SUCCESS && buf[0] != L'\0';
+}
+
+bool set_autostart_enabled(bool enabled) {
+    HKEY hk = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                        0, nullptr, 0, KEY_WRITE, nullptr, &hk, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    bool ok = false;
+    if (enabled) {
+        wchar_t exe[MAX_PATH]{};
+        DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (n > 0) {
+            std::wstring cmd = L"\"" + std::wstring(exe, n) + L"\" --tray";
+            DWORD cb = static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t));
+            ok = (RegSetValueExW(hk, L"MTQuickTransfer", 0, REG_SZ,
+                                 reinterpret_cast<const BYTE*>(cmd.c_str()), cb) == ERROR_SUCCESS);
+        }
+    } else {
+        LONG rc = RegDeleteValueW(hk, L"MTQuickTransfer");
+        ok = (rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND);
+    }
+    RegCloseKey(hk);
+    return ok;
+}
+
+void promote_windows11_tray_icon() {
+    // On Windows 11, promote our tray icon out of the hidden "^" overflow tray on first run
+    // (only sets IsPromoted=1 when the user hasn't explicitly configured IsPromoted yet).
+    wchar_t exe[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (n == 0) return;
+    std::wstring exe_lower(exe, n);
+    std::transform(exe_lower.begin(), exe_lower.end(), exe_lower.begin(), ::towlower);
+
+    HKEY hRoot = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\NotifyIconSettings", 0, KEY_READ, &hRoot) != ERROR_SUCCESS) {
+        return;
+    }
+    for (DWORD idx = 0; ; ++idx) {
+        wchar_t subname[256]{};
+        DWORD sublen = 256;
+        if (RegEnumKeyExW(hRoot, idx, subname, &sublen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
+            break;
+        }
+        HKEY hSub = nullptr;
+        if (RegOpenKeyExW(hRoot, subname, 0, KEY_READ | KEY_SET_VALUE, &hSub) != ERROR_SUCCESS) continue;
+        wchar_t path_buf[1024]{};
+        DWORD cb = sizeof(path_buf);
+        DWORD type = 0;
+        if (RegQueryValueExW(hSub, L"ExecutablePath", nullptr, &type, reinterpret_cast<BYTE*>(path_buf), &cb) == ERROR_SUCCESS &&
+            type == REG_SZ) {
+            std::wstring p(path_buf);
+            std::transform(p.begin(), p.end(), p.begin(), ::towlower);
+            if (p == exe_lower || p.find(L"\\mtquicktransfer.exe") != std::wstring::npos) {
+                DWORD promoted = 0;
+                DWORD pcb = sizeof(promoted);
+                if (RegQueryValueExW(hSub, L"IsPromoted", nullptr, nullptr, reinterpret_cast<BYTE*>(&promoted), &pcb) != ERROR_SUCCESS) {
+                    DWORD one = 1;
+                    RegSetValueExW(hSub, L"IsPromoted", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), sizeof(one));
+                }
+            }
+        }
+        RegCloseKey(hSub);
+    }
+    RegCloseKey(hRoot);
 }
 
 namespace {

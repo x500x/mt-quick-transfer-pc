@@ -691,6 +691,7 @@ constexpr int IDC_SET_DIR_BROWSE   = 602;
 constexpr int IDC_SET_DIR_OPEN     = 603;
 constexpr int IDC_SET_AUTO_RECV    = 604;
 constexpr int IDC_SET_TAKEOVER     = 605;
+constexpr int IDC_SET_AUTOSTART    = 610;
 constexpr int IDC_SET_WL_LIST      = 606;
 constexpr int IDC_SET_WL_ADD_PEER  = 607;
 constexpr int IDC_SET_WL_DELETE    = 608;
@@ -703,6 +704,7 @@ struct SettingsDlgState {
     HWND                           edit_dir = nullptr;
     HWND                           chk_auto_recv = nullptr;
     HWND                           chk_takeover = nullptr;
+    HWND                           chk_autostart = nullptr;
     HWND                           list_wl = nullptr;
     HWND                           btn_del = nullptr;
     HWND                           btn_clear = nullptr;
@@ -856,10 +858,19 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(st->chk_takeover, BM_SETCHECK, get_direct_takeover_mode() ? BST_CHECKED : BST_UNCHECKED, 0);
             if (pal.dark) SetWindowTheme(st->chk_takeover, L"", L"");
 
+            st->chk_autostart = CreateWindowExW(0, L"BUTTON",
+                L"开机自动启动并静默驻留系统托盘（随时接收与右键快传）",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                pad, scale_dpi(138, dpi), cw, scale_dpi(24, dpi),
+                hwnd, reinterpret_cast<HMENU>(IDC_SET_AUTOSTART), nullptr, nullptr);
+            SendMessageW(st->chk_autostart, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SendMessageW(st->chk_autostart, BM_SETCHECK, get_autostart_enabled() ? BST_CHECKED : BST_UNCHECKED, 0);
+            if (pal.dark) SetWindowTheme(st->chk_autostart, L"", L"");
+
             // Section 3: Permanent Whitelist ListView
             st->list_wl = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS,
-                pad, scale_dpi(176, dpi), cw, scale_dpi(220, dpi),
+                pad, scale_dpi(204, dpi), cw, scale_dpi(216, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDC_SET_WL_LIST), nullptr, nullptr);
             SendMessageW(st->list_wl, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             ListView_SetExtendedListViewStyle(st->list_wl, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
@@ -884,7 +895,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ListView_InsertColumn(st->list_wl, c, &col);
             }
 
-            int btn_y = scale_dpi(408, dpi);
+            int btn_y = scale_dpi(432, dpi);
             int btn_h = scale_dpi(32, dpi);
 
             HWND btn_add = CreateWindowExW(0, L"BUTTON", L"+ 添加在线设备",
@@ -971,6 +982,11 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     bool en = SendMessageW(st->chk_takeover, BM_GETCHECK, 0, 0) == BST_CHECKED;
                     set_direct_takeover_mode(en);
                     if (st->cb.on_direct_takeover_changed) st->cb.on_direct_takeover_changed(en);
+                    return 0;
+                }
+                case IDC_SET_AUTOSTART: {
+                    bool en = SendMessageW(st->chk_autostart, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                    set_autostart_enabled(en);
                     return 0;
                 }
                 case IDC_SET_WL_ADD_PEER: {
@@ -1061,7 +1077,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 RECT r1{ pad, scale_dpi(12, dpi), rc.right - pad, scale_dpi(34, dpi) };
                 DrawTextW(hdc, L"接收文件保存目录", -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-                RECT r2{ pad, scale_dpi(148, dpi), rc.right - pad, scale_dpi(172, dpi) };
+                RECT r2{ pad, scale_dpi(176, dpi), rc.right - pad, scale_dpi(200, dpi) };
                 std::wstring wl_hdr = L"永久接收白名单（" + std::to_wstring(st->whitelist.size()) +
                                       L" 台设备 — 自动接收，免弹窗确认）";
                 DrawTextW(hdc, wl_hdr.c_str(), static_cast<int>(wl_hdr.size()), &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1167,7 +1183,7 @@ void show_settings_dialog(HWND owner, const SettingsDialogCallbacks& callbacks) 
         WS_EX_DLGMODALFRAME,
         L"MTQT_SettingsDlg", L"设置与白名单管理 - MT 文件快传",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        CW_USEDEFAULT, CW_USEDEFAULT, scale_dpi(616, dpi), scale_dpi(496, dpi),
+        CW_USEDEFAULT, CW_USEDEFAULT, scale_dpi(616, dpi), scale_dpi(520, dpi),
         owner, nullptr, GetModuleHandleW(nullptr), &st);
     center_dialog(hwnd, owner);
     if (owner && IsWindow(owner)) EnableWindow(owner, FALSE);

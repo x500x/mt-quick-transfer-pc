@@ -30,7 +30,8 @@ constexpr int BTN_ADD_FOLDER = 1102;
 constexpr int BTN_SEND_TEXT  = 1103;
 constexpr int BTN_CLEAR_Q    = 1104;
 
-constexpr UINT_PTR TIMER_BG_SCAN = 101;
+constexpr UINT_PTR TIMER_BG_SCAN      = 101;
+constexpr UINT_PTR TIMER_PROMOTE_TRAY = 102;
 
 struct OfferPromptSync {
     TransferOffer            offer;
@@ -205,11 +206,13 @@ MainWindow::~MainWindow() {
         }
         DestroyWindow(hwnd_);
     }
+    if (tray_icon_) DestroyIcon(tray_icon_);
     if (app_icon_) DestroyIcon(app_icon_);
 }
 
 bool MainWindow::create(bool start_hidden, bool open_drop_window) {
     app_icon_ = create_app_icon(32);
+    wm_taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
 
     WNDCLASSEXW wc{ sizeof(wc) };
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
@@ -359,14 +362,29 @@ int MainWindow::run_message_loop() {
 }
 
 void MainWindow::init_tray() {
+    int dpi = get_window_dpi(hwnd_);
+    int sm_icon = GetSystemMetricsForDpi(SM_CXSMICON, static_cast<UINT>(dpi));
+    if (sm_icon < 16) sm_icon = 16;
+    if (tray_icon_) {
+        DestroyIcon(tray_icon_);
+        tray_icon_ = nullptr;
+    }
+    tray_icon_ = create_app_icon(sm_icon);
+
+    nid_ = {};
     nid_.cbSize = sizeof(nid_);
     nid_.hWnd = hwnd_;
     nid_.uID = 1;
     nid_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid_.uCallbackMessage = WM_APP_TRAY;
-    nid_.hIcon = app_icon_;
-    wcsncpy_s(nid_.szTip, L"MT 文件快传 (后台局域网发现运行中)", _TRUNCATE);
+    nid_.hIcon = tray_icon_ ? tray_icon_ : app_icon_;
+    wcsncpy_s(nid_.szTip, L"MT 文件快传 (后台接收与局域网发现运行中)", _TRUNCATE);
     tray_added_ = Shell_NotifyIconW(NIM_ADD, &nid_) != FALSE;
+    if (tray_added_) {
+        promote_windows11_tray_icon();
+        // Windows 11 creates the NotifyIconSettings entry shortly after NIM_ADD; promote again after 800ms
+        SetTimer(hwnd_, TIMER_PROMOTE_TRAY, 800, nullptr);
+    }
 }
 
 void MainWindow::remove_tray() {
@@ -380,10 +398,11 @@ void MainWindow::update_tray_tooltip() {
     if (!tray_added_) return;
     size_t n = get_peers_snapshot().size();
     std::wstring tip = L"MT 文件快传 • 在线设备: " + std::to_wstring(n) +
-                       (receiver_ && receiver_->is_running() ? L" • 本机可被发现" : L"");
-    nid_.uFlags = NIF_TIP;
-    wcsncpy_s(nid_.szTip, tip.c_str(), _TRUNCATE);
-    Shell_NotifyIconW(NIM_MODIFY, &nid_);
+                       (receiver_ && receiver_->is_running() ? L" • 本机接收中" : L" • 接收已暂停");
+    NOTIFYICONDATAW d = nid_;
+    d.uFlags = NIF_TIP;
+    wcsncpy_s(d.szTip, tip.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &d);
 }
 
 void MainWindow::show_tray_balloon(const std::wstring& title, const std::wstring& text) {
@@ -405,29 +424,94 @@ void MainWindow::reload_whitelist_cache() {
 }
 
 void MainWindow::show_tray_menu() {
+    auto peers = get_peers_snapshot();
+    bool recv_on = receiver_ && receiver_->is_running();
+
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN, L"打开 MT 文件快传主窗口");
+
+    // Status header
+    std::wstring hdr;
+    if (recv_on) {
+        auto ips = get_preferred_lan_ipv4_addresses();
+        std::wstring ip_w = utf8_to_wide(ips.empty() ? "127.0.0.1" : ips[0]);
+        hdr = L"● 本机接收中 (" + ip_w + L":" + std::to_wstring(receiver_->listen_port()) +
+              L") • 在线 " + std::to_wstring(peers.size()) + L" 台";
+    } else {
+        hdr = L"○ 本机接收已暂停 • 在线 " + std::to_wstring(peers.size()) + L" 台";
+    }
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, hdr.c_str());
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+
+    // Quick settings & receive tools right at the top!
+    AppendMenuW(m, MF_STRING, IDM_TRAY_SETTINGS, L"⚙ 保存目录与白名单设置...");
+    AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN_SAVEDIR, L"📂 打开接收文件保存目录");
+    if (recv_on) {
+        AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW_QR, L"📱 查看本机接收二维码");
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+
+    // Online peers submenu (click any device to toggle permanent whitelist!)
+    HMENU sub_peers = CreatePopupMenu();
+    if (peers.empty()) {
+        AppendMenuW(sub_peers, MF_STRING | MF_GRAYED, 0, L"(暂无局域网在线设备)");
+    } else {
+        for (size_t i = 0; i < peers.size() && i < 20; ++i) {
+            const auto& p = peers[i];
+            bool wl = is_valid_fingerprint(p.fingerprint) && whitelisted_fps_.count(p.fingerprint) > 0;
+            std::wstring lbl = utf8_to_wide(p.name) + L"  [" + utf8_to_wide(p.host) + L"]" +
+                               (wl ? L"  ★白名单(点击移出)" : L"  (点击加入白名单)");
+            AppendMenuW(sub_peers, MF_STRING | (wl ? MF_CHECKED : 0),
+                        IDM_TRAY_PEER_BASE + static_cast<UINT>(i), lbl.c_str());
+        }
+    }
+    std::wstring peers_lbl = L"📡 在线设备 (" + std::to_wstring(peers.size()) + L") / 白名单快捷管理";
+    AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(sub_peers), peers_lbl.c_str());
+    AppendMenuW(m, MF_STRING, IDM_TRAY_RESCAN, L"🔄 立即扫描局域网设备");
     AppendMenuW(m, MF_STRING | (drop_window_.is_visible() ? MF_CHECKED : 0),
-                IDM_TRAY_DROPWIN, L"显示悬浮拖放快传窗");
-    AppendMenuW(m, MF_STRING, IDM_TRAY_RESCAN, L"立即扫描局域网设备");
+                IDM_TRAY_DROPWIN, L"🪟 显示悬浮拖放快传窗");
+    AppendMenuW(m, MF_STRING | (recv_on ? MF_CHECKED : 0),
+                IDM_TRAY_RECV, L"📥 本机接收模式（允许手机 MT 扫描）");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (receiver_ && receiver_->is_running() ? MF_CHECKED : 0),
-                IDM_TRAY_RECV, L"开启本机接收模式（允许 MT 扫描本机）");
-    AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN_SAVEDIR, L"打开接收文件保存目录");
-    AppendMenuW(m, MF_STRING, IDM_TRAY_SETTINGS, L"保存目录与白名单设置...");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+
     AppendMenuW(m, MF_STRING | (is_shell_extension_registered() ? MF_CHECKED : 0),
-                IDM_TRAY_SHELL, L"集成到资源管理器右键菜单");
+                IDM_TRAY_SHELL, L"🧩 集成到资源管理器右键菜单");
     AppendMenuW(m, MF_STRING | (get_direct_takeover_mode() ? MF_CHECKED : 0),
-                IDM_TRAY_TAKEOVER, L"右键由程序直接动态接管 (实时浮窗)");
+                IDM_TRAY_TAKEOVER, L"⚡ 右键直接动态接管 (实时浮窗)");
+    AppendMenuW(m, MF_STRING | (get_autostart_enabled() ? MF_CHECKED : 0),
+                IDM_TRAY_AUTOSTART, L"🚀 开机自启动（静默托盘常驻）");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+
+    AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN, L"打开 MT 文件快传主窗口");
+    SetMenuDefaultItem(m, IDM_TRAY_OPEN, FALSE);
     AppendMenuW(m, MF_STRING, IDM_TRAY_EXIT, L"退出程序");
 
     POINT pt{};
     GetCursorPos(&pt);
     SetForegroundWindow(hwnd_);
-    int cmd = TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd_, nullptr);
+    int cmd = TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd_, nullptr);
+    PostMessageW(hwnd_, WM_NULL, 0, 0); // KB135788: ensure reliable menu dismissal
     DestroyMenu(m);
+
+    if (cmd >= IDM_TRAY_PEER_BASE && cmd < IDM_TRAY_PEER_BASE + static_cast<int>(peers.size())) {
+        const auto& p = peers[cmd - IDM_TRAY_PEER_BASE];
+        if (is_valid_fingerprint(p.fingerprint)) {
+            bool wl = whitelisted_fps_.count(p.fingerprint) > 0;
+            if (wl) {
+                remove_device_from_whitelist(p.fingerprint);
+                status_text_ = "已将「" + p.name + "」移出永久接收白名单";
+                show_tray_balloon(L"MT 文件快传 - 白名单更新",
+                                  L"已将「" + utf8_to_wide(p.name) + L"」移出永久接收白名单");
+            } else {
+                add_device_to_whitelist(p.fingerprint, p.name, p.device_type);
+                status_text_ = "✔ 已将「" + p.name + "」加入永久接收白名单（以后自动接收）";
+                show_tray_balloon(L"MT 文件快传 - 白名单更新",
+                                  L"已将「" + utf8_to_wide(p.name) + L"」加入永久接收白名单（以后免确认自动接收）");
+            }
+            reload_whitelist_cache();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+        return;
+    }
 
     switch (cmd) {
         case IDM_TRAY_OPEN:
@@ -441,6 +525,13 @@ void MainWindow::show_tray_menu() {
             break;
         case IDM_TRAY_RESCAN:
             start_lan_scan(false);
+            break;
+        case IDM_TRAY_SHOW_QR:
+            if (receiver_ && receiver_->is_running()) {
+                show_receive_qr_dialog(IsWindowVisible(hwnd_) ? hwnd_ : nullptr,
+                                       receiver_->get_qr_payload(), device_name_,
+                                       receiver_->listen_port(), identity_->fingerprint(), save_dir_);
+            }
             break;
         case IDM_TRAY_RECV:
             if (receiver_ && receiver_->is_running()) {
@@ -467,6 +558,13 @@ void MainWindow::show_tray_menu() {
             status_text_ = next
                 ? "已切换为「右键直接动态接管浮窗」模式（点击右键即弹出实时扫描浮窗）"
                 : "已切换为「右键级联子菜单」模式（在右键二级菜单中实时列出在线设备）";
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
+        }
+        case IDM_TRAY_AUTOSTART: {
+            bool next = !get_autostart_enabled();
+            set_autostart_enabled(next);
+            status_text_ = next ? "✔ 已开启开机自启动（静默托盘常驻）" : "已关闭开机自启动";
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         }
@@ -1543,6 +1641,11 @@ LRESULT CALLBACK MainWindow::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
+    if (wm_taskbar_created_ != 0 && msg == wm_taskbar_created_) {
+        init_tray();
+        update_tray_tooltip();
+        return 0;
+    }
     switch (msg) {
         case WM_ERASEBKGND:
             return 1;
@@ -1559,6 +1662,9 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == TIMER_BG_SCAN) {
                 start_lan_scan(true);
+            } else if (wp == TIMER_PROMOTE_TRAY) {
+                KillTimer(hwnd_, TIMER_PROMOTE_TRAY);
+                promote_windows11_tray_icon();
             }
             return 0;
         case WM_APP_PEERS_UPDATED: {
@@ -1799,12 +1905,18 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
             if (!really_exiting_ && tray_added_) {
                 ShowWindow(hwnd_, SW_HIDE);
                 peer_monitor_.set_fast_mode(quick_flyout_.is_visible());
+                if (!shown_tray_hint_) {
+                    shown_tray_hint_ = true;
+                    show_tray_balloon(L"MT 文件快传已最小化到系统托盘",
+                                      L"后台持续保持本机可被手机扫描，右键托盘图标可随时设置保存目录、白名单与开机自启。");
+                }
                 return 0;
             }
             PostQuitMessage(0);
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd_, TIMER_BG_SCAN);
+            KillTimer(hwnd_, TIMER_PROMOTE_TRAY);
             if (really_exiting_) PostQuitMessage(0);
             return 0;
     }
