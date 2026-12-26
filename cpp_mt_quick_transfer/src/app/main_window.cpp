@@ -534,10 +534,12 @@ void MainWindow::show_tray_menu() {
             start_lan_scan(false);
             break;
         case IDM_TRAY_SHOW_QR:
-            if (receiver_ && receiver_->is_running()) {
+            if (receiver_ && receiver_->is_running() && !recv_qr_open_) {
+                recv_qr_open_ = true;
                 show_receive_qr_dialog(IsWindowVisible(hwnd_) ? hwnd_ : nullptr,
                                        receiver_->get_qr_payload(), device_name_,
                                        receiver_->listen_port(), identity_->fingerprint(), save_dir_);
+                recv_qr_open_ = false;
             }
             break;
         case IDM_TRAY_RECV:
@@ -863,9 +865,11 @@ void MainWindow::show_receive_menu(RECT btn_rect) {
     int cmd = TrackPopupMenu(m, TPM_LEFTALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd_, nullptr);
     DestroyMenu(m);
 
-    if (cmd == IDM_RECV_SHOW_QR && running) {
+    if (cmd == IDM_RECV_SHOW_QR && running && !recv_qr_open_) {
+        recv_qr_open_ = true;
         show_receive_qr_dialog(hwnd_, receiver_->get_qr_payload(), device_name_,
                                receiver_->listen_port(), identity_->fingerprint(), save_dir_);
+        recv_qr_open_ = false;
     } else if (cmd == IDM_RECV_OPEN_DIR) {
         SHCreateDirectoryExW(nullptr, save_dir_.c_str(), nullptr);
         ShellExecuteW(hwnd_, L"open", save_dir_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -893,6 +897,12 @@ void MainWindow::on_toggle_receive_mode() {
 }
 
 void MainWindow::on_open_settings() {
+    if (settings_open_) {
+        HWND existing = FindWindowW(L"MTQT_SettingsDlg", nullptr);
+        if (existing) SetForegroundWindow(existing);
+        return;
+    }
+    settings_open_ = true;
     SettingsDialogCallbacks cb;
     cb.on_save_dir_changed = [this](const std::wstring& new_dir) {
         save_dir_ = new_dir;
@@ -920,6 +930,7 @@ void MainWindow::on_open_settings() {
         return get_peers_snapshot();
     };
     show_settings_dialog(IsWindowVisible(hwnd_) ? hwnd_ : nullptr, cb);
+    settings_open_ = false;
     reload_whitelist_cache();
     if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -1377,6 +1388,11 @@ void MainWindow::layout_rects() {
     auto peers = get_peers_snapshot();
     int row_h = scale_dpi(50, dpi);
     int row_gap = scale_dpi(2, dpi);
+    int total_h = static_cast<int>(peers.size()) * (row_h + row_gap);
+    int view_h = std::max<int>(1, peers_area_rect_.bottom - peers_area_rect_.top);
+    int max_scroll = std::max<int>(0, total_h - view_h);
+    if (scroll_offset_ > max_scroll) scroll_offset_ = max_scroll;
+    if (scroll_offset_ < 0) scroll_offset_ = 0;
     int cy = peers_area_rect_.top - scroll_offset_;
     for (size_t i = 0; i < peers.size(); ++i) {
         RECT cr{ peers_area_rect_.left, cy, peers_area_rect_.right, cy + row_h };
@@ -1778,7 +1794,7 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_GETMINMAXINFO: {
             auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
             int dpi = get_window_dpi(hwnd_);
-            mm->ptMinTrackSize.x = scale_dpi(640, dpi);
+            mm->ptMinTrackSize.x = scale_dpi(700, dpi);
             mm->ptMinTrackSize.y = scale_dpi(460, dpi);
             return 0;
         }
@@ -1831,7 +1847,8 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                 auto sync = *holder;
                 delete holder;
                 bool trust_perm = false;
-                bool ok = show_incoming_offer_dialog(hwnd_, sync->offer, save_dir_, &trust_perm);
+                HWND dlg_owner = IsWindowVisible(hwnd_) ? hwnd_ : nullptr;
+                bool ok = show_incoming_offer_dialog(dlg_owner, sync->offer, save_dir_, &trust_perm);
                 if (ok && trust_perm && is_valid_fingerprint(sync->offer.sender_fingerprint)) {
                     add_device_to_whitelist(sync->offer.sender_fingerprint,
                                             sync->offer.sender_name,
@@ -1859,6 +1876,8 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                     was_auto = auto_accepted_ids_.erase(res->offer.transfer_id) > 0;
                 }
                 if (res->ok) {
+                    HWND msg_owner = IsWindowVisible(hwnd_) ? hwnd_ : nullptr;
+                    UINT extra_mb = msg_owner ? 0u : (MB_SETFOREGROUND | MB_TOPMOST);
                     if (res->offer.is_text) {
                         status_text_ = std::string(was_auto ? "✔ [白名单自动接收] " : "✔ ") +
                                        "已接收文本 (来自 " + res->offer.sender_name + ")";
@@ -1869,9 +1888,9 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                                               L"来自「" + utf8_to_wide(res->offer.sender_name) + L"」:\n" + wtext);
                         } else {
                             if (wtext.size() > 800) wtext = wtext.substr(0, 800) + L"...";
-                            MessageBoxW(hwnd_,
+                            MessageBoxW(msg_owner,
                                 (L"收到来自「" + utf8_to_wide(res->offer.sender_name) + L"」的文本:\n\n" + wtext).c_str(),
-                                L"接收文本完成", MB_ICONINFORMATION);
+                                L"接收文本完成", MB_ICONINFORMATION | extra_mb);
                         }
                     } else {
                         status_text_ = std::string(was_auto ? "✔ [白名单自动接收] " : "✔ ") +
@@ -1882,12 +1901,12 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                                               L"已自动保存来自「" + utf8_to_wide(res->offer.sender_name) + L"」的 " +
                                               std::to_wstring(res->offer.entry_count) + L" 项文件到:\n" + save_dir_);
                         } else {
-                            int ans = MessageBoxW(hwnd_,
+                            int ans = MessageBoxW(msg_owner,
                                 (L"✔ 文件接收完成！\n来源: " + utf8_to_wide(res->offer.sender_name) +
                                  L"\n保存位置: " + save_dir_ + L"\n\n是否立即在文件资源管理器中打开目录？").c_str(),
-                                L"接收完成", MB_YESNO | MB_ICONINFORMATION);
+                                L"接收完成", MB_YESNO | MB_ICONINFORMATION | extra_mb);
                             if (ans == IDYES) {
-                                ShellExecuteW(hwnd_, L"open", save_dir_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                ShellExecuteW(msg_owner, L"open", save_dir_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                             }
                         }
                     }

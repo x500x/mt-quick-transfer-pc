@@ -118,6 +118,39 @@ static std::string dedup_top_name(const std::string& name, bool is_dir, std::set
     }
 }
 
+static std::wstring sanitize_win_component(const std::wstring& raw) {
+    std::wstring s;
+    s.reserve(raw.size());
+    for (wchar_t c : raw) {
+        if (c < 0x20 || c == L'<' || c == L'>' || c == L':' || c == L'"' ||
+            c == L'/' || c == L'\\' || c == L'|' || c == L'?' || c == L'*') {
+            s.push_back(L'_');
+        } else {
+            s.push_back(c);
+        }
+    }
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'.')) {
+        s.pop_back();
+    }
+    if (s.empty() || s == L"." || s == L"..") return L"_unnamed";
+
+    // Prefix Windows reserved DOS device names (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+    size_t dot = s.find(L'.');
+    std::wstring stem = (dot == std::wstring::npos) ? s : s.substr(0, dot);
+    std::wstring up = stem;
+    for (wchar_t& c : up) {
+        if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
+    }
+    bool reserved = (up == L"CON" || up == L"PRN" || up == L"AUX" || up == L"NUL");
+    if (!reserved && up.size() == 4 &&
+        ((up.rfind(L"COM", 0) == 0) || (up.rfind(L"LPT", 0) == 0)) &&
+        up[3] >= L'1' && up[3] <= L'9') {
+        reserved = true;
+    }
+    if (reserved) s.insert(s.begin(), L'_');
+    return s;
+}
+
 static fs::path unique_dest_top_path(const fs::path& base_dir, const std::wstring& name, bool is_dir) {
     fs::path cand = base_dir / name;
     std::error_code ec;
@@ -402,7 +435,10 @@ SendResult QuickTransferSender::send_text(const std::vector<PeerEndpoint>& endpo
     while (sent < gz.size()) {
         if (cancel && cancel->load()) { res.error = "传输已取消"; return res; }
         size_t chunk = std::min<size_t>(8192, gz.size() - sent);
-        stream.write_raw(gz.data() + sent, chunk);
+        if (!stream.write_raw(gz.data() + sent, chunk)) {
+            res.error = "发送文本数据失败: " + stream.last_error();
+            return res;
+        }
         sent += chunk;
         if (on_progress) on_progress((int64_t)sent, (int64_t)gz.size(), preview);
     }
@@ -697,7 +733,11 @@ bool QuickTransferSender::serve_parallel_data(SchannelSocket& ctrl_sock,
                         chunk_ok = false;
                         break;
                     }
-                    ls.write_raw(buf.data(), got);
+                    if (!ls.write_raw(buf.data(), got)) {
+                        set_err("写入数据通道失败: " + ls.last_error());
+                        chunk_ok = false;
+                        break;
+                    }
                     rem -= (int32_t)got;
                     int64_t total_cur = bytes_sent.fetch_add(got) + got;
                     if (on_progress) on_progress(total_cur, total_bytes, entry.rel_path);
@@ -802,6 +842,7 @@ struct ActiveWriter {
     std::mutex     mtx;
     HANDLE         hFile = INVALID_HANDLE_VALUE;
     int64_t        bytes_written = 0;
+    bool           created = false;
 
     bool write_chunk(int64_t offset, const uint8_t* data, size_t len, bool& out_finished) {
         std::lock_guard<std::mutex> lk(mtx);
@@ -809,9 +850,11 @@ struct ActiveWriter {
             fs::path lp(entry->local_path);
             std::error_code ec;
             fs::create_directories(lp.parent_path(), ec);
+            DWORD disp = created ? OPEN_ALWAYS : CREATE_ALWAYS;
             hFile = CreateFileW(entry->local_path.c_str(), GENERIC_READ | GENERIC_WRITE,
-                                FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                                FILE_SHARE_READ, nullptr, disp, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (hFile == INVALID_HANDLE_VALUE) return false;
+            created = true;
         }
         LARGE_INTEGER li{};
         li.QuadPart = offset;
@@ -925,6 +968,10 @@ void QuickTransferReceiver::stop() {
         srv_sock_ = INVALID_SOCKET;
     }
     if (accept_thread_.joinable()) accept_thread_.join();
+    {
+        std::unique_lock<std::mutex> lk(active_conn_mtx_);
+        active_conn_cv_.wait_for(lk, std::chrono::seconds(2), [&]() { return active_conns_ == 0; });
+    }
     listen_port_ = 0;
     udp_port_ = 0;
 }
@@ -956,11 +1003,30 @@ void QuickTransferReceiver::accept_loop() {
             continue;
         }
 
+        {
+            std::lock_guard<std::mutex> lk(active_conn_mtx_);
+            if (stop_.load()) {
+                closesocket(c);
+                break;
+            }
+            ++active_conns_;
+        }
         std::thread(&QuickTransferReceiver::handle_connection, this, c, std::string(ipStr), pport).detach();
     }
 }
 
 void QuickTransferReceiver::handle_connection(SOCKET raw, std::string peer_ip, uint16_t peer_port) {
+    struct ConnGuard {
+        QuickTransferReceiver* self;
+        ~ConnGuard() {
+            {
+                std::lock_guard<std::mutex> lk(self->active_conn_mtx_);
+                --self->active_conns_;
+            }
+            self->active_conn_cv_.notify_all();
+        }
+    } guard{ this };
+
     SchannelSocket conn(raw, identity_, true);
     conn.set_cancel_flag(&stop_);
     std::string herr;
@@ -1174,7 +1240,8 @@ bool QuickTransferReceiver::receive_manifest_and_files(SchannelSocket& ctrl_conn
         size_t slash = e.rel_path.rfind('/');
         fs::path dst;
         if (slash == std::string::npos) {
-            dst = unique_dest_top_path(fs::path(cur_save_dir), utf8_to_wide(e.rel_path), e.is_dir);
+            std::wstring safe_top = sanitize_win_component(utf8_to_wide(e.rel_path));
+            dst = unique_dest_top_path(fs::path(cur_save_dir), safe_top, e.is_dir);
         } else {
             std::string parentRel = e.rel_path.substr(0, slash);
             auto it = by_path.find(parentRel);
@@ -1182,7 +1249,8 @@ bool QuickTransferReceiver::receive_manifest_and_files(SchannelSocket& ctrl_conn
                 out_err = "Missing parent directory";
                 return false;
             }
-            dst = fs::path(entries[it->second].local_path) / utf8_to_wide(e.rel_path.substr(slash + 1));
+            std::wstring safe_leaf = sanitize_win_component(utf8_to_wide(e.rel_path.substr(slash + 1)));
+            dst = fs::path(entries[it->second].local_path) / safe_leaf;
         }
         e.local_path = dst.wstring();
 

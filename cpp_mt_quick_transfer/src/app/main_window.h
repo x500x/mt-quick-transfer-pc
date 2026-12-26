@@ -105,6 +105,8 @@ private:
     UINT                                   wm_taskbar_created_ = 0;
     bool                                   tray_added_ = false;
     bool                                   shown_tray_hint_ = false;
+    bool                                   settings_open_ = false;
+    bool                                   recv_qr_open_ = false;
     bool                                   really_exiting_ = false;
 
     DropTargetImpl*                        drop_target_ = nullptr;

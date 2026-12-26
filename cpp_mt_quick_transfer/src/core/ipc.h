@@ -90,6 +90,7 @@ private:
     void handle_client(void* pipe_handle);
 
     std::atomic<bool> stop_{ false };
+    std::atomic<int>  active_clients_{ 0 };
     std::thread       thread_;
     GetPeersCallback  on_get_peers_;
     GetPeersCallback  on_get_peers_live_;

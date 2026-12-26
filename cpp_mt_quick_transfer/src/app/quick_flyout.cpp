@@ -63,7 +63,7 @@ void QuickFlyoutWindow::show_at(int screen_x, int screen_y,
             RegisterClassExW(&wc);
             reg = true;
         }
-        if (!mt_icon_) mt_icon_ = create_app_icon(20);
+        if (!mt_icon_) mt_icon_ = create_app_icon(scale_dpi(20, get_window_dpi(nullptr)));
         hwnd_ = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             L"MTQT_DynamicQuickFlyout",
@@ -246,6 +246,13 @@ LRESULT QuickFlyoutWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_SETTINGCHANGE:
+            apply_fluent_window_style(hwnd_, is_system_dark_mode(), true);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        case WM_DESTROY:
+            KillTimer(hwnd_, TIMER_FLYOUT_ANIM);
+            return 0;
     }
     return DefWindowProcW(hwnd_, msg, wp, lp);
 }

@@ -378,7 +378,7 @@ LRESULT CALLBACK OfferDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 L"永久信任此设备（加入白名单，以后免确认自动接收）",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                 scale_dpi(18, dpi), scale_dpi(240, dpi), scale_dpi(430, dpi), scale_dpi(24, dpi),
-                hwnd, reinterpret_cast<HMENU>(IDC_OFFER_TRUST_PERM), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_OFFER_TRUST_PERM)), nullptr, nullptr);
             SendMessageW(st->chk_trust, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             if (pal.dark) SetWindowTheme(st->chk_trust, L"", L"");
 
@@ -786,21 +786,21 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->edit_dir = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", st->save_dir.c_str(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_READONLY | ES_AUTOHSCROLL,
                 pad, scale_dpi(38, dpi), cw - scale_dpi(208, dpi), scale_dpi(28, dpi),
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_DIR_EDIT), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_DIR_EDIT)), nullptr, nullptr);
             SendMessageW(st->edit_dir, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
 
             const wchar_t* ctrl_theme = pal.dark ? L"DarkMode_Explorer" : L"Explorer";
             HWND btn_browse = CreateWindowExW(0, L"BUTTON", L"更改目录...",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad + cw - scale_dpi(200, dpi), scale_dpi(37, dpi), scale_dpi(96, dpi), scale_dpi(30, dpi),
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_DIR_BROWSE), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_DIR_BROWSE)), nullptr, nullptr);
             SendMessageW(btn_browse, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SetWindowTheme(btn_browse, ctrl_theme, nullptr);
 
             HWND btn_open = CreateWindowExW(0, L"BUTTON", L"打开目录",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad + cw - scale_dpi(96, dpi), scale_dpi(37, dpi), scale_dpi(96, dpi), scale_dpi(30, dpi),
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_DIR_OPEN), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_DIR_OPEN)), nullptr, nullptr);
             SendMessageW(btn_open, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SetWindowTheme(btn_open, ctrl_theme, nullptr);
 
@@ -809,7 +809,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 L"启动时自动开启本机接收（允许手机 MT 管理器随时扫描发现本机）",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                 pad, scale_dpi(82, dpi), cw, scale_dpi(24, dpi),
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_AUTO_RECV), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_AUTO_RECV)), nullptr, nullptr);
             SendMessageW(st->chk_auto_recv, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SendMessageW(st->chk_auto_recv, BM_SETCHECK, get_auto_receive_enabled() ? BST_CHECKED : BST_UNCHECKED, 0);
             if (pal.dark) SetWindowTheme(st->chk_auto_recv, L"", L"");
@@ -818,7 +818,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 L"资源管理器右键由程序直接动态接管（弹出实时扫描快传浮窗）",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                 pad, scale_dpi(110, dpi), cw, scale_dpi(24, dpi),
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_TAKEOVER), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_TAKEOVER)), nullptr, nullptr);
             SendMessageW(st->chk_takeover, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SendMessageW(st->chk_takeover, BM_SETCHECK, get_direct_takeover_mode() ? BST_CHECKED : BST_UNCHECKED, 0);
             if (pal.dark) SetWindowTheme(st->chk_takeover, L"", L"");
@@ -827,7 +827,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 L"开机自动启动并静默驻留系统托盘（随时接收与右键快传）",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                 pad, scale_dpi(138, dpi), cw, scale_dpi(24, dpi),
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_AUTOSTART), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_AUTOSTART)), nullptr, nullptr);
             SendMessageW(st->chk_autostart, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SendMessageW(st->chk_autostart, BM_SETCHECK, get_autostart_enabled() ? BST_CHECKED : BST_UNCHECKED, 0);
             if (pal.dark) SetWindowTheme(st->chk_autostart, L"", L"");
@@ -836,7 +836,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->list_wl = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS,
                 pad, scale_dpi(204, dpi), cw, scale_dpi(216, dpi),
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_WL_LIST), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_WL_LIST)), nullptr, nullptr);
             SendMessageW(st->list_wl, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             ListView_SetExtendedListViewStyle(st->list_wl, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
             SetWindowTheme(st->list_wl, pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
@@ -866,21 +866,21 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HWND btn_add = CreateWindowExW(0, L"BUTTON", L"+ 添加在线设备",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad, btn_y, scale_dpi(124, dpi), btn_h,
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_WL_ADD_PEER), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_WL_ADD_PEER)), nullptr, nullptr);
             SendMessageW(btn_add, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SetWindowTheme(btn_add, ctrl_theme, nullptr);
 
             st->btn_del = CreateWindowExW(0, L"BUTTON", L"删除选中",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad + scale_dpi(132, dpi), btn_y, scale_dpi(96, dpi), btn_h,
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_WL_DELETE), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_WL_DELETE)), nullptr, nullptr);
             SendMessageW(st->btn_del, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SetWindowTheme(st->btn_del, ctrl_theme, nullptr);
 
             st->btn_clear = CreateWindowExW(0, L"BUTTON", L"清空全部",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad + scale_dpi(236, dpi), btn_y, scale_dpi(96, dpi), btn_h,
-                hwnd, reinterpret_cast<HMENU>(IDC_SET_WL_CLEAR), nullptr, nullptr);
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_WL_CLEAR)), nullptr, nullptr);
             SendMessageW(st->btn_clear, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SetWindowTheme(st->btn_clear, ctrl_theme, nullptr);
 

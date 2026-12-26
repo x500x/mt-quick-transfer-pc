@@ -495,9 +495,9 @@ void UdpDiscoveryResponder::stop() {
     stop_.store(true);
     if (sock_ != INVALID_SOCKET) {
         closesocket(sock_);
-        sock_ = INVALID_SOCKET;
     }
     if (thread_.joinable()) thread_.join();
+    sock_ = INVALID_SOCKET;
     bound_port_ = 0;
 }
 
@@ -689,10 +689,10 @@ void MdnsDiscoveryResponder::stop() {
                 send_mdns_on_interfaces(sock_, pkt, ifaces);
             }
             closesocket(sock_);
-            sock_ = INVALID_SOCKET;
         }
     }
     if (thread_.joinable()) thread_.join();
+    sock_ = INVALID_SOCKET;
 }
 
 // ---------------------------------------------------------------------------

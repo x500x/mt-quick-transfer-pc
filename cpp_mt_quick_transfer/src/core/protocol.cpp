@@ -168,7 +168,9 @@ bool validate_transfer_path(const std::string& rel_path, std::string* err) {
         if (err) *err = "Invalid transfer path";
         return false;
     }
-    if (rel_path.front() == '/' || rel_path.find('\0') != std::string::npos) {
+    if (rel_path.front() == '/' ||
+        rel_path.find('\0') != std::string::npos ||
+        rel_path.find('\\') != std::string::npos) {
         if (err) *err = "Invalid transfer path";
         return false;
     }

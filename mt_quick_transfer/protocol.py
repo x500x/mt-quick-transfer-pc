@@ -312,7 +312,7 @@ def decompress_text_payload(
 def validate_transfer_path(rel_path: str) -> None:
     if not rel_path or utf16_len(rel_path) > MAX_PATH_CHARS:
         raise ValueError(f"Invalid transfer path: {rel_path!r}")
-    if rel_path.startswith("/") or "\x00" in rel_path:
+    if rel_path.startswith("/") or "\x00" in rel_path or "\\" in rel_path:
         raise ValueError(f"Invalid transfer path: {rel_path!r}")
     parts = rel_path.split("/")
     if len(parts) - 1 > MAX_TREE_DEPTH:
@@ -510,8 +510,11 @@ def is_allowed_lan_address(ip_str: str) -> bool:
     return False
 
 
+_FAKE_IP_NET = ipaddress.IPv4Network("198.18.0.0/15")
+
+
 def get_local_ipv4_addresses() -> List[str]:
-    """Return usable non-loopback local IPv4 addresses (prioritizing primary route)."""
+    """Return usable non-loopback local IPv4 addresses (prioritizing primary route, excluding Clash/Mihomo TUN)."""
     ips: List[str] = []
 
     # Primary outbound interface IP (no actual packet sent for UDP connect)
@@ -521,7 +524,7 @@ def get_local_ipv4_addresses() -> List[str]:
                 s.connect((target, 80))
                 ip = s.getsockname()[0]
                 addr = ipaddress.IPv4Address(ip)
-                if not (addr.is_unspecified or addr.is_loopback or addr.is_multicast):
+                if not (addr.is_unspecified or addr.is_loopback or addr.is_multicast or addr in _FAKE_IP_NET):
                     if ip not in ips:
                         ips.append(ip)
         except OSError:
@@ -532,7 +535,7 @@ def get_local_ipv4_addresses() -> List[str]:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
             addr = ipaddress.IPv4Address(ip)
-            if not (addr.is_unspecified or addr.is_loopback or addr.is_multicast):
+            if not (addr.is_unspecified or addr.is_loopback or addr.is_multicast or addr in _FAKE_IP_NET):
                 if ip not in ips:
                     ips.append(ip)
     except OSError:

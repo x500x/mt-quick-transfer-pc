@@ -5,6 +5,7 @@
 #include "core/schannel_tls.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -159,6 +160,9 @@ private:
     std::thread                            accept_thread_;
 
     std::mutex                             busy_mtx_;
+    std::mutex                             active_conn_mtx_;
+    std::condition_variable                active_conn_cv_;
+    int                                    active_conns_ = 0;
     std::set<std::string>                  seen_ids_;
     std::mutex                             seen_mtx_;
 

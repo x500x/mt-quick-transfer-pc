@@ -8,6 +8,7 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#include <uxtheme.h>
 
 #include <algorithm>
 #include <atomic>
@@ -306,7 +307,9 @@ void webcam_worker(WebcamState* st) {
                     if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && buf) {
                         BYTE* data = nullptr;
                         DWORD max_len = 0, cur_len = 0;
-                        if (SUCCEEDED(buf->Lock(&data, &max_len, &cur_len)) && data && cur_len >= w * h * 4) {
+                        if (SUCCEEDED(buf->Lock(&data, &max_len, &cur_len)) && data &&
+                            abs_stride >= static_cast<LONG>(w * 4) &&
+                            cur_len >= static_cast<DWORD>(h) * static_cast<DWORD>(abs_stride)) {
                             std::vector<uint8_t> top_down(static_cast<size_t>(w) * h * 4);
                             for (UINT32 y = 0; y < h; ++y) {
                                 UINT32 src_y = bottom_up ? (h - 1 - y) : y;
@@ -511,6 +514,7 @@ struct QrTextDlgState {
     HWND        edit = nullptr;
     HFONT       font = nullptr;
     HBRUSH      bg_brush = nullptr;
+    HBRUSH      edit_brush = nullptr;
     bool        ok = false;
     bool        done = false;
     std::string text;
@@ -528,6 +532,8 @@ LRESULT CALLBACK QrTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             apply_fluent_window_style(hwnd, pal.dark);
             st->font = create_ui_font(10, dpi);
             st->bg_brush = CreateSolidBrush(pal.bg);
+            st->edit_brush = CreateSolidBrush(pal.surface);
+            const wchar_t* ctrl_theme = pal.dark ? L"DarkMode_Explorer" : L"Explorer";
 
             HWND lbl = CreateWindowExW(0, L"STATIC",
                 L"请粘贴 MT 管理器 / Python 接收端二维码文本 (以 mtquick:1 开头):",
@@ -547,15 +553,23 @@ LRESULT CALLBACK QrTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 scale_dpi(256, dpi), scale_dpi(166, dpi), scale_dpi(96, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
             SendMessageW(btn_ok, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            SetWindowTheme(btn_ok, ctrl_theme, nullptr);
 
             HWND btn_cancel = CreateWindowExW(0, L"BUTTON", L"取消",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale_dpi(360, dpi), scale_dpi(166, dpi), scale_dpi(84, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDCANCEL), nullptr, nullptr);
             SendMessageW(btn_cancel, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            SetWindowTheme(btn_cancel, ctrl_theme, nullptr);
 
             SetFocus(st->edit);
             return 0;
+        }
+        case WM_CTLCOLOREDIT: {
+            auto pal = get_current_palette();
+            SetBkColor(reinterpret_cast<HDC>(wp), pal.surface);
+            SetTextColor(reinterpret_cast<HDC>(wp), pal.text_primary);
+            return reinterpret_cast<LRESULT>(st ? st->edit_brush : GetStockObject(WHITE_BRUSH));
         }
         case WM_CTLCOLORSTATIC: {
             auto pal = get_current_palette();
@@ -591,6 +605,7 @@ LRESULT CALLBACK QrTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st) {
                 if (st->font) DeleteObject(st->font);
                 if (st->bg_brush) DeleteObject(st->bg_brush);
+                if (st->edit_brush) DeleteObject(st->edit_brush);
                 st->done = true;
             }
             return 0;
@@ -613,6 +628,7 @@ struct PairDlgState {
     HFONT       font = nullptr;
     HFONT       font_bold = nullptr;
     HBRUSH      bg_brush = nullptr;
+    HBRUSH      edit_brush = nullptr;
     bool        ok = false;
     bool        done = false;
 };
@@ -660,6 +676,8 @@ LRESULT CALLBACK PairDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->font = create_ui_font(10, dpi);
             st->font_bold = create_ui_font(11, dpi, true);
             st->bg_brush = CreateSolidBrush(pal.bg);
+            st->edit_brush = CreateSolidBrush(pal.surface);
+            const wchar_t* ctrl_theme = pal.dark ? L"DarkMode_Explorer" : L"Explorer";
 
             auto mk_label = [&](const wchar_t* text, int x, int y, int w, int h, bool bold = false) {
                 HWND ctl = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE,
@@ -681,6 +699,7 @@ LRESULT CALLBACK PairDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 scale_dpi(336, dpi), scale_dpi(40, dpi), scale_dpi(108, dpi), scale_dpi(30, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAIR_RESCAN)), nullptr, nullptr);
             SendMessageW(btn_scan, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            SetWindowTheme(btn_scan, ctrl_theme, nullptr);
 
             st->lbl_match = mk_label(L"", 16, 76, 430, 36);
 
@@ -703,16 +722,24 @@ LRESULT CALLBACK PairDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 scale_dpi(246, dpi), scale_dpi(252, dpi), scale_dpi(104, dpi), scale_dpi(34, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
             SendMessageW(btn_ok, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            SetWindowTheme(btn_ok, ctrl_theme, nullptr);
 
             HWND btn_cancel = CreateWindowExW(0, L"BUTTON", L"取消",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale_dpi(358, dpi), scale_dpi(252, dpi), scale_dpi(86, dpi), scale_dpi(34, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDCANCEL), nullptr, nullptr);
             SendMessageW(btn_cancel, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            SetWindowTheme(btn_cancel, ctrl_theme, nullptr);
 
             update_pair_match_hint(st);
             SetFocus(st->edit_code);
             return 0;
+        }
+        case WM_CTLCOLOREDIT: {
+            auto pal = get_current_palette();
+            SetBkColor(reinterpret_cast<HDC>(wp), pal.surface);
+            SetTextColor(reinterpret_cast<HDC>(wp), pal.text_primary);
+            return reinterpret_cast<LRESULT>(st ? st->edit_brush : GetStockObject(WHITE_BRUSH));
         }
         case WM_CTLCOLORSTATIC: {
             auto pal = get_current_palette();
@@ -849,6 +876,7 @@ LRESULT CALLBACK PairDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (st->font) DeleteObject(st->font);
                 if (st->font_bold) DeleteObject(st->font_bold);
                 if (st->bg_brush) DeleteObject(st->bg_brush);
+                if (st->edit_brush) DeleteObject(st->edit_brush);
                 st->done = true;
             }
             return 0;
@@ -864,6 +892,7 @@ struct SendTextDlgState {
     HWND        edit = nullptr;
     HFONT       font = nullptr;
     HBRUSH      bg_brush = nullptr;
+    HBRUSH      edit_brush = nullptr;
     bool        ok = false;
     bool        done = false;
     std::string text;
@@ -881,6 +910,8 @@ LRESULT CALLBACK SendTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             apply_fluent_window_style(hwnd, pal.dark);
             st->font = create_ui_font(10, dpi);
             st->bg_brush = CreateSolidBrush(pal.bg);
+            st->edit_brush = CreateSolidBrush(pal.surface);
+            const wchar_t* ctrl_theme = pal.dark ? L"DarkMode_Explorer" : L"Explorer";
 
             HWND lbl = CreateWindowExW(0, L"STATIC", L"输入或粘贴要发送到接收端的文本 (支持自动读取剪贴板):",
                 WS_CHILD | WS_VISIBLE,
@@ -912,14 +943,22 @@ LRESULT CALLBACK SendTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 scale_dpi(276, dpi), scale_dpi(212, dpi), scale_dpi(96, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
             SendMessageW(btn_ok, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            SetWindowTheme(btn_ok, ctrl_theme, nullptr);
 
             HWND btn_cancel = CreateWindowExW(0, L"BUTTON", L"取消",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale_dpi(380, dpi), scale_dpi(212, dpi), scale_dpi(84, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDCANCEL), nullptr, nullptr);
             SendMessageW(btn_cancel, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
+            SetWindowTheme(btn_cancel, ctrl_theme, nullptr);
             SetFocus(st->edit);
             return 0;
+        }
+        case WM_CTLCOLOREDIT: {
+            auto pal = get_current_palette();
+            SetBkColor(reinterpret_cast<HDC>(wp), pal.surface);
+            SetTextColor(reinterpret_cast<HDC>(wp), pal.text_primary);
+            return reinterpret_cast<LRESULT>(st ? st->edit_brush : GetStockObject(WHITE_BRUSH));
         }
         case WM_CTLCOLORSTATIC: {
             auto pal = get_current_palette();
@@ -964,6 +1003,7 @@ LRESULT CALLBACK SendTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st) {
                 if (st->font) DeleteObject(st->font);
                 if (st->bg_brush) DeleteObject(st->bg_brush);
+                if (st->edit_brush) DeleteObject(st->edit_brush);
                 st->done = true;
             }
             return 0;

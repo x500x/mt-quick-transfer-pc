@@ -942,14 +942,19 @@ bool DataStream::read_utf(std::string& out, int override_timeout_ms) {
     return true;
 }
 
-void DataStream::write_raw(const uint8_t* data, size_t len) {
+bool DataStream::write_raw(const uint8_t* data, size_t len) {
+    if (write_failed_) return false;
     if (len >= 65536) {
-        if (!wbuf_.empty()) flush();
-        sock_.send_all(data, len, -1, &last_err_);
-        return;
+        if (!wbuf_.empty() && !flush()) return false;
+        if (!sock_.send_all(data, len, -1, &last_err_)) {
+            write_failed_ = true;
+            return false;
+        }
+        return true;
     }
     wbuf_.insert(wbuf_.end(), data, data + len);
-    if (wbuf_.size() >= 65536) flush();
+    if (wbuf_.size() >= 65536) return flush();
+    return true;
 }
 
 void DataStream::write_bool(bool v) {
@@ -989,9 +994,14 @@ bool DataStream::write_utf(const std::string& utf8) {
 }
 
 bool DataStream::flush(int override_timeout_ms) {
+    if (write_failed_) {
+        wbuf_.clear();
+        return false;
+    }
     if (wbuf_.empty()) return true;
     bool ok = sock_.send_all(wbuf_.data(), wbuf_.size(), override_timeout_ms, &last_err_);
     wbuf_.clear();
+    if (!ok) write_failed_ = true;
     return ok;
 }
 

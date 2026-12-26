@@ -112,7 +112,7 @@ public:
     bool read_long(int64_t& out, int override_timeout_ms = -1);
     bool read_utf(std::string& out, int override_timeout_ms = -1);
 
-    void write_raw(const uint8_t* data, size_t len);
+    bool write_raw(const uint8_t* data, size_t len);
     void write_bool(bool v);
     void write_byte(uint8_t v);
     void write_int(int32_t v);
@@ -134,6 +134,7 @@ private:
     std::vector<uint8_t> wbuf_;
     bool                 eof_ = false;
     bool                 timed_out_ = false;
+    bool                 write_failed_ = false;
     std::string          last_err_;
 };
 

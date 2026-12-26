@@ -97,6 +97,7 @@ class UdpDiscoveryResponder:
         for port in range(UDP_PORT_BASE, UDP_PORT_BASE + UDP_PORT_COUNT):
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
                 s.bind(("0.0.0.0", port))
                 s.settimeout(0.5)
                 self._sock = s
@@ -419,7 +420,7 @@ class MdnsDiscoveryResponder:
         self._thread.start()
         return True
 
-    def _send_announce(self, ttl: int = 120) -> None:
+    def _send_announce(self, ttl: int = 120, unicast_addr: Optional[Tuple[str, int]] = None) -> None:
         if self._sock is None:
             return
         ips = get_local_ipv4_addresses()
@@ -437,14 +438,31 @@ class MdnsDiscoveryResponder:
             self._sock.sendto(pkt, (MDNS_MULTICAST_ADDR, MDNS_PORT))
         except OSError:
             pass
+        if unicast_addr is not None and ttl > 0:
+            try:
+                self._sock.sendto(pkt, unicast_addr)
+            except OSError:
+                pass
 
     def _loop(self) -> None:
         assert self._sock is not None
+        host_lower = f"mt-{self.fingerprint[:12]}.local."
         self._send_announce(ttl=120)
+        next_announce = time.monotonic() + 0.4
+        startup_stage = 0
         last_reply = 0.0
         while not self._stop.is_set():
+            now = time.monotonic()
+            if now >= next_announce:
+                self._send_announce(ttl=120)
+                if startup_stage == 0:
+                    startup_stage = 1
+                    next_announce = now + 0.8
+                else:
+                    startup_stage = 2
+                    next_announce = now + 4.0
             try:
-                data, _addr = self._sock.recvfrom(4096)
+                data, addr = self._sock.recvfrom(4096)
             except socket.timeout:
                 continue
             except OSError:
@@ -461,14 +479,20 @@ class MdnsDiscoveryResponder:
                     qname, offset = _dns_decode_name(data, offset)
                     offset += 4
                     lq = qname.lower()
-                    if lq == MDNS_SERVICE_TYPE or lq.endswith("." + MDNS_SERVICE_TYPE):
+                    if (
+                        lq == MDNS_SERVICE_TYPE
+                        or lq == "_services._dns-sd._udp.local."
+                        or lq == host_lower
+                        or lq.endswith("." + MDNS_SERVICE_TYPE)
+                    ):
                         matched = True
                         break
             except Exception:
                 continue
-            if matched and (time.monotonic() - last_reply) >= 0.25:
+            if matched and (time.monotonic() - last_reply) >= 0.2:
                 last_reply = time.monotonic()
-                self._send_announce(ttl=120)
+                ucast = addr if is_allowed_lan_address(addr[0]) else None
+                self._send_announce(ttl=120, unicast_addr=ucast)
 
     def stop(self) -> None:
         self._stop.set()

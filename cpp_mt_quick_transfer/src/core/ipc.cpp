@@ -555,6 +555,9 @@ void IpcServer::stop() {
         CloseHandle(h);
     }
     if (thread_.joinable()) thread_.join();
+    for (int i = 0; i < 40 && active_clients_.load() > 0; ++i) {
+        Sleep(25);
+    }
 }
 
 void IpcServer::loop() {
@@ -588,11 +591,13 @@ void IpcServer::loop() {
         BOOL connected = ConnectNamedPipe(pipe, nullptr) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
         if (connected && !stop_.load()) {
             // Handle client on a detached thread so concurrent Explorer probes never serialize/block!
+            active_clients_.fetch_add(1);
             std::thread([this, pipe]() {
                 handle_client(pipe);
                 FlushFileBuffers(pipe);
                 DisconnectNamedPipe(pipe);
                 CloseHandle(pipe);
+                active_clients_.fetch_sub(1);
             }).detach();
         } else {
             DisconnectNamedPipe(pipe);

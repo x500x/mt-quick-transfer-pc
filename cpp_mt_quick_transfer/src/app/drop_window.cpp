@@ -134,7 +134,7 @@ bool FloatingDropWindow::create(HWND owner) {
     int x = wa.right - w - scale_dpi(24, dpi);
     int y = wa.bottom - h - scale_dpi(24, dpi);
 
-    if (!mt_icon_) mt_icon_ = create_app_icon(18);
+    if (!mt_icon_) mt_icon_ = create_app_icon(scale_dpi(18, dpi));
     hwnd_ = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES,
         L"MTQT_FloatingDropWindow",
