@@ -79,7 +79,8 @@ void QuickFlyoutWindow::show_at(int screen_x, int screen_y,
     ShowWindow(hwnd_, SW_SHOW);
     SetForegroundWindow(hwnd_);
     SetFocus(hwnd_);
-    SetTimer(hwnd_, TIMER_FLYOUT_ANIM, 350, nullptr);
+    SetTimer(hwnd_, TIMER_FLYOUT_ANIM, 400, nullptr);
+    if (on_visibility_changed_) on_visibility_changed_(true);
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -91,15 +92,16 @@ void QuickFlyoutWindow::update_peers(const std::vector<PeerEndpoint>& peers) {
     } else if (kbd_peer_idx_ < 0 && !peers_.empty()) {
         kbd_peer_idx_ = 0;
     }
-    if (!peers_.empty()) scanning_hint_ = false;
     reposition_and_resize();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void QuickFlyoutWindow::hide() {
     if (hwnd_ && IsWindow(hwnd_)) {
+        bool was_vis = IsWindowVisible(hwnd_) != FALSE;
         KillTimer(hwnd_, TIMER_FLYOUT_ANIM);
         ShowWindow(hwnd_, SW_HIDE);
+        if (was_vis && on_visibility_changed_) on_visibility_changed_(false);
     }
 }
 
@@ -187,7 +189,6 @@ LRESULT QuickFlyoutWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == TIMER_FLYOUT_ANIM) {
                 ++anim_tick_;
-                if (anim_tick_ > 8) scanning_hint_ = false;
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return 0;
@@ -327,17 +328,15 @@ void QuickFlyoutWindow::paint() {
     DrawTextW(mem, title.c_str(), static_cast<int>(title.size()), &r_title,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    // Live scanning / online count subtitle
+    // Live continuous monitoring subtitle
     SelectObject(mem, f_small);
     SetTextColor(mem, peers_.empty() ? pal.text_secondary : pal.success);
+    static const wchar_t* dots[] = { L".", L"..", L"..." };
     std::wstring sub;
     if (!peers_.empty()) {
-        sub = L"● 实时在线 " + std::to_wstring(peers_.size()) + L" 台（点击立即发送）";
-    } else if (scanning_hint_) {
-        static const wchar_t* dots[] = { L".", L"..", L"..." };
-        sub = std::wstring(L"● 正在实时发现局域网 MT 管理器 / Python 客户端") + dots[anim_tick_ % 3];
+        sub = L"● 实时在线 " + std::to_wstring(peers_.size()) + L" 台（上下线自动同步，点击即发）";
     } else {
-        sub = L"暂未发现局域网在线客户端（点击右上角 🔄 重扫或下方扫码）";
+        sub = std::wstring(L"● 正在实时监测局域网 MT 管理器 / Python 客户端") + dots[anim_tick_ % 3];
     }
     RECT r_sub{ pad, scale_dpi(32, dpi), cw - pad, scale_dpi(50, dpi) };
     DrawTextW(mem, sub.c_str(), static_cast<int>(sub.size()), &r_sub,

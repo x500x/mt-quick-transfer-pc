@@ -306,8 +306,11 @@ bool MainWindow::create(bool start_hidden, bool open_drop_window) {
     quick_flyout_.set_on_rescan([this]() {
         peer_monitor_.trigger_burst();
     });
+    quick_flyout_.set_on_visibility_changed([this](bool vis) {
+        peer_monitor_.set_fast_mode(vis);
+    });
 
-    // Continuous 24/7 passive mDNS + fast per-NIC UDP/ARP/loopback peer monitor
+    // Continuous 24/7 passive mDNS (incl. Goodbye TTL=0 instant offline) + fast per-NIC UDP/ARP/loopback peer monitor
     peer_monitor_.set_on_updated([this](const std::vector<PeerEndpoint>& live_peers) {
         if (!stop_bg_.load() && hwnd_ && IsWindow(hwnd_)) {
             auto* heap_peers = new std::vector<PeerEndpoint>(live_peers);
@@ -318,10 +321,11 @@ bool MainWindow::create(bool start_hidden, bool open_drop_window) {
 
     // Start Named Pipe IPC server for Explorer Shell Extension live peer list & dynamic takeover
     ipc_server_.set_on_get_peers([this]() {
-        return peer_monitor_.get_peers();
+        // Fast parallel TCP liveness check (<= 160ms; ~2ms for TCP RST on closed receiver!)
+        return peer_monitor_.verify_and_get_fast(160);
     });
     ipc_server_.set_on_get_peers_live([this]() {
-        return peer_monitor_.refresh_and_get(480, 3000);
+        return peer_monitor_.refresh_and_get(480, 1200);
     });
     ipc_server_.set_on_send_files([this](const IpcSendRequest& req) {
         auto* heap_req = new IpcSendRequest(req);
@@ -338,12 +342,11 @@ bool MainWindow::create(bool start_hidden, bool open_drop_window) {
     });
     ipc_server_.start();
 
-    // Seed with cached peers if fresh, then trigger immediate live scan
-    auto cached = load_peers_cache(120);
-    if (!cached.empty()) update_peers_list(std::move(cached));
+    // Start clean (never seed stale offline ghosts from old cache); peer_monitor_ populates live devices in <400ms
     start_lan_scan(false);
 
     if (!start_hidden) {
+        peer_monitor_.set_fast_mode(true);
         ShowWindow(hwnd_, SW_SHOW);
         UpdateWindow(hwnd_);
     }
@@ -491,8 +494,9 @@ void MainWindow::handle_external_send_request(const IpcSendRequest& req) {
     if (req.paths.empty()) return;
 
     if (req.mode == "flyout") {
-        // Dynamic cursor-anchored takeover: show live flyout immediately & fire an immediate discovery burst!
-        auto live = peer_monitor_.get_peers();
+        // Dynamic cursor-anchored takeover:
+        // First fast-prune any offline peers (~2ms TCP RST), then show live flyout & trigger fresh burst!
+        auto live = peer_monitor_.verify_and_get_fast(120);
         quick_flyout_.show_at(req.cursor_x, req.cursor_y, req.paths, live);
         peer_monitor_.trigger_burst();
         return;
@@ -1602,9 +1606,13 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SETTINGCHANGE:
             refresh_theme();
             return 0;
+        case WM_SHOWWINDOW:
+            peer_monitor_.set_fast_mode((wp != FALSE) || quick_flyout_.is_visible());
+            return 0;
         case WM_CLOSE:
             if (!really_exiting_ && tray_added_) {
                 ShowWindow(hwnd_, SW_HIDE);
+                peer_monitor_.set_fast_mode(quick_flyout_.is_visible());
                 return 0;
             }
             PostQuitMessage(0);

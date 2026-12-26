@@ -163,7 +163,8 @@ std::vector<uint8_t> build_mdns_announce(uint16_t tcp_port, const std::string& n
     return pkt;
 }
 
-std::vector<PeerEndpoint> parse_mdns_response(const uint8_t* pkt, size_t len, const std::string& src_ip) {
+std::vector<PeerEndpoint> parse_mdns_response(const uint8_t* pkt, size_t len, const std::string& src_ip,
+                                              std::vector<std::string>* out_goodbye_prefixes = nullptr) {
     std::vector<PeerEndpoint> out;
     if (len < 12) return out;
     uint16_t flags = get_be16(pkt + 2);
@@ -197,9 +198,31 @@ std::vector<PeerEndpoint> parse_mdns_response(const uint8_t* pkt, size_t len, co
         if (off + rdlen > len) break;
         size_t rstart = off;
         off += rdlen;
-        if (ttl == 0) continue; // goodbye packet
 
         std::string lname = to_lower_ascii(name);
+        if (ttl == 0) {
+            // mDNS Goodbye packet -> extract "mt-<fp[:20]>" prefix for instant offline eviction!
+            if (out_goodbye_prefixes) {
+                auto check_inst = [&](const std::string& inst_lower) {
+                    if (inst_lower.rfind("mt-", 0) == 0 &&
+                        inst_lower.size() > 3 + suffix.size() &&
+                        inst_lower.compare(inst_lower.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                        std::string pref = inst_lower.substr(3, inst_lower.size() - 3 - suffix.size());
+                        if (pref.size() >= 8) out_goodbye_prefixes->push_back(pref);
+                    }
+                };
+                if (rtype == 33 || rtype == 16) {
+                    check_inst(lname);
+                } else if (rtype == 12 && lname == MDNS_SERVICE_TYPE) {
+                    size_t toff = rstart;
+                    std::string target;
+                    if (dns_decode_name(pkt, len, toff, target)) {
+                        check_inst(to_lower_ascii(target));
+                    }
+                }
+            }
+            continue;
+        }
         if (rtype == 33 && rdlen >= 6) {
             uint16_t port = get_be16(pkt + rstart + 4);
             size_t toff = rstart + 6;
@@ -806,6 +829,15 @@ void ContinuousPeerMonitor::trigger_burst() {
     cv_.notify_all();
 }
 
+void ContinuousPeerMonitor::set_fast_mode(bool fast) {
+    bool prev = fast_mode_.exchange(fast);
+    if (fast && !prev) {
+        trigger_burst();
+    } else if (fast != prev) {
+        cv_.notify_all();
+    }
+}
+
 std::vector<PeerEndpoint> ContinuousPeerMonitor::get_peers() const {
     std::lock_guard<std::mutex> lk(mtx_);
     std::vector<PeerEndpoint> out;
@@ -816,7 +848,91 @@ std::vector<PeerEndpoint> ContinuousPeerMonitor::get_peers() const {
     return out;
 }
 
+void ContinuousPeerMonitor::remove_by_prefix_or_fp(const std::string& fp_prefix) {
+    if (fp_prefix.empty()) return;
+    bool removed = false;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        for (auto it = peers_.begin(); it != peers_.end(); ) {
+            const std::string& fp = it->second.ep.fingerprint;
+            if (!fp.empty() && fp.rfind(fp_prefix, 0) == 0) {
+                it = peers_.erase(it);
+                removed = true;
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (removed) notify_if_changed(true);
+}
+
+// Fast parallel TCP liveness verification for tracked peers:
+// - Closed app on LAN responds with TCP RST in ~1-3ms -> removed INSTANTLY!
+// - Disconnected/sleeping device times out in tcp_timeout_ms -> removed immediately!
+void ContinuousPeerMonitor::verify_tracked_peers_parallel(int tcp_timeout_ms, const std::set<std::string>* skip_fps) {
+    std::vector<std::pair<std::string, PeerEndpoint>> snapshot;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        for (const auto& [k, tp] : peers_) {
+            if (skip_fps && !tp.ep.fingerprint.empty() && skip_fps->count(tp.ep.fingerprint)) {
+                continue;
+            }
+            snapshot.emplace_back(k, tp.ep);
+        }
+    }
+    if (snapshot.empty()) return;
+
+    std::vector<uint8_t> alive(snapshot.size(), 0);
+    std::vector<std::thread> workers;
+    workers.reserve(snapshot.size());
+    for (size_t i = 0; i < snapshot.size(); ++i) {
+        workers.emplace_back([&, i]() {
+            const auto& ep = snapshot[i].second;
+            SOCKET raw = tcp_connect_timeout(ep.host, ep.port, tcp_timeout_ms, &stop_);
+            if (raw != INVALID_SOCKET) {
+                closesocket(raw);
+                alive[i] = 1;
+            }
+        });
+    }
+    for (auto& w : workers) {
+        if (w.joinable()) w.join();
+    }
+
+    auto now = std::chrono::steady_clock::now();
+    bool removed = false;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        for (size_t i = 0; i < snapshot.size(); ++i) {
+            auto it = peers_.find(snapshot[i].first);
+            if (it == peers_.end()) continue;
+            // Only remove if host:port still matches what we probed
+            if (it->second.ep.host != snapshot[i].second.host ||
+                it->second.ep.port != snapshot[i].second.port) {
+                continue;
+            }
+            if (!alive[i]) {
+                peers_.erase(it);
+                removed = true;
+            } else {
+                it->second.expires_at = std::max(it->second.expires_at, now + std::chrono::seconds(6));
+            }
+        }
+    }
+    if (removed) notify_if_changed(true);
+}
+
+std::vector<PeerEndpoint> ContinuousPeerMonitor::verify_and_get_fast(int max_wait_ms) {
+    // Immediately verify all tracked peers in parallel (~2ms for LAN alive or TCP RST!)
+    verify_tracked_peers_parallel(max_wait_ms, nullptr);
+    prune_expired();
+    return get_peers();
+}
+
 std::vector<PeerEndpoint> ContinuousPeerMonitor::refresh_and_get(int max_wait_ms, int stale_ms) {
+    // 1. Immediately verify already-known peers so offline/closed ones disappear in milliseconds!
+    verify_tracked_peers_parallel(std::min(220, max_wait_ms), nullptr);
+
     uint64_t wait_target = 0;
     {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -827,7 +943,6 @@ std::vector<PeerEndpoint> ContinuousPeerMonitor::refresh_and_get(int max_wait_ms
         }
         auto age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_burst_).count();
         if (has_live && age_ms < stale_ms) {
-            // Fresh live peers already available: return instantly & refresh async if getting warm
             if (age_ms > stale_ms / 2) {
                 ++burst_gen_;
                 cv_.notify_all();
@@ -903,15 +1018,15 @@ void ContinuousPeerMonitor::record_candidate(PeerEndpoint ep, bool verify_tls_if
         std::lock_guard<std::mutex> lk(mtx_);
         auto it = peers_.find(key);
         if (it == peers_.end()) {
-            peers_[key] = { ep, now, now + std::chrono::seconds(18) };
+            peers_[key] = { ep, now, now + std::chrono::seconds(6) };
             changed = true;
         } else {
             // Keep higher-priority physical LAN IP over virtual/loopback IPs if seen recently
             auto cur_ifaces = get_lan_interfaces();
             int old_rank = ip_preference_rank(it->second.ep.host, cur_ifaces);
             int new_rank = ip_preference_rank(ep.host, cur_ifaces);
-            if (new_rank > old_rank && (now - it->second.last_seen) < std::chrono::seconds(10)) {
-                it->second.expires_at = now + std::chrono::seconds(18);
+            if (new_rank > old_rank && (now - it->second.last_seen) < std::chrono::seconds(5)) {
+                it->second.expires_at = now + std::chrono::seconds(6);
             } else {
                 if (it->second.ep.name != ep.name || it->second.ep.host != ep.host ||
                     it->second.ep.port != ep.port) {
@@ -919,7 +1034,7 @@ void ContinuousPeerMonitor::record_candidate(PeerEndpoint ep, bool verify_tls_if
                 }
                 it->second.ep = ep;
                 it->second.last_seen = now;
-                it->second.expires_at = now + std::chrono::seconds(18);
+                it->second.expires_at = now + std::chrono::seconds(6);
             }
         }
     }
@@ -964,7 +1079,7 @@ void ContinuousPeerMonitor::passive_mdns_loop() {
     auto ifaces = get_lan_interfaces();
     SOCKET s = create_multicast_mdns_socket(ifaces);
     if (s == INVALID_SOCKET) return;
-    DWORD rto = 400;
+    DWORD rto = 300;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rto, sizeof(rto));
 
     uint8_t buf[4096];
@@ -975,7 +1090,12 @@ void ContinuousPeerMonitor::passive_mdns_loop() {
         if (n < 12) continue;
         char ipStr[INET_ADDRSTRLEN]{};
         inet_ntop(AF_INET, &from.sin_addr, ipStr, sizeof(ipStr));
-        auto found = parse_mdns_response(buf, (size_t)n, ipStr);
+        std::vector<std::string> goodbyes;
+        auto found = parse_mdns_response(buf, (size_t)n, ipStr, &goodbyes);
+        // Handle mDNS Goodbye (TTL=0) FIRST -> instant offline removal (<10ms)!
+        for (const auto& pref : goodbyes) {
+            remove_by_prefix_or_fp(pref);
+        }
         for (auto& ep : found) {
             record_candidate(std::move(ep), true);
         }
@@ -988,20 +1108,27 @@ void ContinuousPeerMonitor::active_probe_loop() {
         uint64_t cur_gen = 0;
         {
             std::unique_lock<std::mutex> lk(mtx_);
-            cv_.wait_for(lk, std::chrono::milliseconds(3500), [&]() {
+            int interval_ms = fast_mode_.load() ? 1100 : 2400;
+            cv_.wait_for(lk, std::chrono::milliseconds(interval_ms), [&]() {
                 return stop_.load() || burst_gen_ > done_gen_;
             });
             if (stop_.load()) break;
             cur_gen = std::max(burst_gen_, done_gen_ + 1);
         }
 
-        // Fast 420ms per-NIC UDP + ARP + loopback + mDNS burst
-        auto found = scan_lan_peers(identity_, 420, {}, true, true, &stop_);
+        // Fast 380ms per-NIC UDP + ARP + loopback + mDNS burst
+        auto found = scan_lan_peers(identity_, 380, {}, true, true, &stop_);
         if (stop_.load()) break;
 
+        std::set<std::string> replied_fps;
         for (auto& ep : found) {
+            if (!ep.fingerprint.empty()) replied_fps.insert(ep.fingerprint);
             record_candidate(std::move(ep), false); // already TLS-verified by scan_lan_peers
         }
+
+        // IMMEDIATELY verify any previously tracked peer that did NOT reply to this burst!
+        // Closed receiver -> TCP RST in ~2ms -> evicted on the spot (zero ghost device lag!)
+        verify_tracked_peers_parallel(450, &replied_fps);
         prune_expired();
 
         {

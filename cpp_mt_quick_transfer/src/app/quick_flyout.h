@@ -17,9 +17,10 @@ namespace mtqt::ui {
 // Dynamically owned by MTQuickTransfer.exe so Explorer right-click shows live streaming peers!
 class QuickFlyoutWindow {
 public:
-    using SendPeerCallback = std::function<void(const PeerEndpoint&, const std::vector<std::wstring>&)>;
-    using ActionCallback   = std::function<void(const std::vector<std::wstring>&)>;
-    using VoidCallback     = std::function<void()>;
+    using SendPeerCallback   = std::function<void(const PeerEndpoint&, const std::vector<std::wstring>&)>;
+    using ActionCallback     = std::function<void(const std::vector<std::wstring>&)>;
+    using VoidCallback       = std::function<void()>;
+    using VisibilityCallback = std::function<void(bool)>;
 
     QuickFlyoutWindow() = default;
     ~QuickFlyoutWindow();
@@ -29,6 +30,7 @@ public:
     void set_on_pair(ActionCallback cb) { on_pair_ = std::move(cb); }
     void set_on_open_main(ActionCallback cb) { on_open_main_ = std::move(cb); }
     void set_on_rescan(VoidCallback cb) { on_rescan_ = std::move(cb); }
+    void set_on_visibility_changed(VisibilityCallback cb) { on_visibility_changed_ = std::move(cb); }
 
     void show_at(int screen_x, int screen_y,
                  const std::vector<std::wstring>& paths,
@@ -66,6 +68,7 @@ private:
     ActionCallback            on_pair_;
     ActionCallback            on_open_main_;
     VoidCallback              on_rescan_;
+    VisibilityCallback        on_visibility_changed_;
 };
 
 } // namespace mtqt::ui

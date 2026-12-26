@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -99,11 +100,18 @@ public:
     // Immediately trigger a fast discovery burst (non-blocking)
     void trigger_burst();
 
+    // Switch between fast live-UI cadence (1.2s) and light background cadence (2.5s)
+    void set_fast_mode(bool fast);
+
     // Instant snapshot of currently live peers
     std::vector<PeerEndpoint> get_peers() const;
 
-    // Trigger an immediate probe if empty or stale (> stale_ms) and wait up to max_wait_ms
-    std::vector<PeerEndpoint> refresh_and_get(int max_wait_ms = 450, int stale_ms = 3000);
+    // Quickly verify all currently tracked peers via parallel TCP check (<= max_wait_ms, ~3ms for TCP RST)
+    // and prune any offline peers immediately before returning.
+    std::vector<PeerEndpoint> verify_and_get_fast(int max_wait_ms = 180);
+
+    // Verify known peers + trigger an immediate probe if empty or stale (> stale_ms) and wait up to max_wait_ms
+    std::vector<PeerEndpoint> refresh_and_get(int max_wait_ms = 450, int stale_ms = 1200);
 
     // Inject a QR-scanned or manually discovered peer into the live table
     void upsert_peer(const PeerEndpoint& ep, int ttl_seconds = 60);
@@ -118,6 +126,8 @@ private:
     void passive_mdns_loop();
     void active_probe_loop();
     void record_candidate(PeerEndpoint ep, bool verify_tls_if_new);
+    void remove_by_prefix_or_fp(const std::string& fp_prefix);
+    void verify_tracked_peers_parallel(int tcp_timeout_ms, const std::set<std::string>* skip_fps = nullptr);
     void prune_expired();
     void notify_if_changed(bool force = false);
 
@@ -127,6 +137,7 @@ private:
     std::chrono::steady_clock::time_point last_burst_{};
     uint64_t                              burst_gen_ = 0;
     uint64_t                              done_gen_ = 0;
+    std::atomic<bool>                     fast_mode_{ false };
     std::condition_variable               cv_;
     UpdatedCallback                       on_updated_;
     std::atomic<bool>                     stop_{ false };
