@@ -201,6 +201,10 @@ MainWindow::~MainWindow() {
     quick_flyout_.hide();
     drop_window_.destroy();
     remove_tray();
+    if (tray_menu_hwnd_ && IsWindow(tray_menu_hwnd_)) {
+        DestroyWindow(tray_menu_hwnd_);
+        tray_menu_hwnd_ = nullptr;
+    }
     if (hwnd_ && IsWindow(hwnd_)) {
         if (drop_target_) {
             RevokeDragDrop(hwnd_);
@@ -244,6 +248,16 @@ bool MainWindow::create(bool start_hidden, bool open_drop_window) {
         x, y, w, h,
         nullptr, nullptr, GetModuleHandleW(nullptr), this);
     if (!hwnd_) return false;
+
+    // Dedicated invisible top-level host window for tray right-click menu so
+    // SetForegroundWindow() + TrackPopupMenu() never pulls the main window to the front!
+    tray_menu_hwnd_ = CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        L"STATIC",
+        L"",
+        WS_POPUP,
+        0, 0, 0, 0,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
 
     {
         auto pal = get_current_palette();
@@ -404,8 +418,9 @@ void MainWindow::remove_tray() {
 void MainWindow::update_tray_tooltip() {
     if (!tray_added_) return;
     size_t n = get_peers_snapshot().size();
-    std::wstring tip = L"MT 文件快传 • 在线设备: " + std::to_wstring(n) +
-                       (receiver_ && receiver_->is_running() ? L" • 本机接收中" : L" • 接收已暂停");
+    std::wstring tip = L"MT 文件快传 • 在线 " + std::to_wstring(n) + L" 台 • " +
+                       (receiver_ && receiver_->is_running() ? L"接收中" : L"已暂停") +
+                       L"\n左键: 显示/隐藏主窗口 | 右键: 快捷菜单";
     NOTIFYICONDATAW d = nid_;
     d.uFlags = NIF_TIP;
     wcsncpy_s(d.szTip, tip.c_str(), _TRUNCATE);
@@ -431,6 +446,9 @@ void MainWindow::reload_whitelist_cache() {
 }
 
 void MainWindow::show_tray_menu() {
+    if (tray_menu_open_) return;
+    tray_menu_open_ = true;
+
     auto peers = get_peers_snapshot();
     bool recv_on = receiver_ && receiver_->is_running();
 
@@ -506,10 +524,13 @@ void MainWindow::show_tray_menu() {
 
     POINT pt{};
     GetCursorPos(&pt);
-    SetForegroundWindow(hwnd_);
-    int cmd = TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd_, nullptr);
-    PostMessageW(hwnd_, WM_NULL, 0, 0); // KB135788: ensure reliable menu dismissal
+    HWND menu_host = (tray_menu_hwnd_ && IsWindow(tray_menu_hwnd_)) ? tray_menu_hwnd_ : hwnd_;
+    SetForegroundWindow(menu_host);
+    int cmd = TrackPopupMenu(m, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                             pt.x, pt.y, 0, menu_host, nullptr);
+    PostMessageW(menu_host, WM_NULL, 0, 0); // KB135788: ensure reliable menu dismissal
     DestroyMenu(m);
+    tray_menu_open_ = false;
 
     if (cmd >= IDM_TRAY_PEER_BASE && cmd < IDM_TRAY_PEER_BASE + static_cast<int>(peers.size())) {
         const auto& p = peers[cmd - IDM_TRAY_PEER_BASE];
@@ -548,7 +569,7 @@ void MainWindow::show_tray_menu() {
         case IDM_TRAY_SHOW_QR:
             if (receiver_ && receiver_->is_running() && !recv_qr_open_) {
                 recv_qr_open_ = true;
-                show_receive_qr_dialog(IsWindowVisible(hwnd_) ? hwnd_ : nullptr,
+                show_receive_qr_dialog(nullptr,
                                        receiver_->get_qr_payload(), device_name_,
                                        receiver_->listen_port(), identity_->fingerprint(), save_dir_);
                 recv_qr_open_ = false;
@@ -568,7 +589,7 @@ void MainWindow::show_tray_menu() {
             ShellExecuteW(hwnd_, L"open", save_dir_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             break;
         case IDM_TRAY_SETTINGS:
-            on_open_settings();
+            on_open_settings(true);
             break;
         case IDM_TRAY_CONFLICT_RENAME:
         case IDM_TRAY_CONFLICT_OVERWRITE:
@@ -923,7 +944,7 @@ void MainWindow::on_toggle_receive_mode() {
     }
 }
 
-void MainWindow::on_open_settings() {
+void MainWindow::on_open_settings(bool from_tray) {
     if (settings_open_) {
         HWND existing = FindWindowW(L"MTQT_SettingsDlg", nullptr);
         if (existing) SetForegroundWindow(existing);
@@ -963,7 +984,8 @@ void MainWindow::on_open_settings() {
     cb.get_online_peers = [this]() {
         return get_peers_snapshot();
     };
-    show_settings_dialog(IsWindowVisible(hwnd_) ? hwnd_ : nullptr, cb);
+    HWND owner = (!from_tray && IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) ? hwnd_ : nullptr;
+    show_settings_dialog(owner, cb);
     settings_open_ = false;
     reload_whitelist_cache();
     if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1959,15 +1981,37 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
-        case WM_APP_TRAY:
-            if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
+        case WM_ACTIVATE:
+            if (LOWORD(wp) == WA_INACTIVE && IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
+                last_deactivated_ms_ = GetTickCount64();
+            }
+            break;
+        case WM_APP_TRAY: {
+            UINT ev = LOWORD(lp);
+            if (ev == WM_LBUTTONDBLCLK) {
+                last_tray_dblclk_ms_ = GetTickCount64();
                 ShowWindow(hwnd_, SW_RESTORE);
                 ShowWindow(hwnd_, SW_SHOW);
                 SetForegroundWindow(hwnd_);
-            } else if (lp == WM_RBUTTONUP) {
+            } else if (ev == WM_LBUTTONUP) {
+                // Ignore the trailing WM_LBUTTONUP right after a double-click
+                if (GetTickCount64() - last_tray_dblclk_ms_ > 250) {
+                    if (!IsWindowVisible(hwnd_) || IsIconic(hwnd_)) {
+                        ShowWindow(hwnd_, SW_RESTORE);
+                        ShowWindow(hwnd_, SW_SHOW);
+                        SetForegroundWindow(hwnd_);
+                    } else if (GetForegroundWindow() == hwnd_ ||
+                               (GetTickCount64() - last_deactivated_ms_) < 400) {
+                        ShowWindow(hwnd_, SW_HIDE);
+                    } else {
+                        SetForegroundWindow(hwnd_);
+                    }
+                }
+            } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
                 show_tray_menu();
             }
             return 0;
+        }
         case WM_DROPFILES: {
             HDROP hdrop = reinterpret_cast<HDROP>(wp);
             auto paths = extract_hdrop(hdrop);

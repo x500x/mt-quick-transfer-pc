@@ -87,7 +87,7 @@ private:
     void on_pairing_or_ip(const std::vector<std::wstring>& override_paths);
     void on_toggle_receive_mode();
     void show_receive_menu(RECT btn_rect);
-    void on_open_settings();
+    void on_open_settings(bool from_tray = false);
     void on_toggle_shell_extension();
     void on_pick_files_to_queue();
     void on_pick_folder_to_queue();
@@ -99,15 +99,19 @@ private:
     std::shared_ptr<TransferIdentity>      identity_;
     std::string                            device_name_;
     HWND                                   hwnd_ = nullptr;
+    HWND                                   tray_menu_hwnd_ = nullptr;
     HICON                                  app_icon_ = nullptr;
     HICON                                  tray_icon_ = nullptr;
     NOTIFYICONDATAW                        nid_{};
     UINT                                   wm_taskbar_created_ = 0;
     bool                                   tray_added_ = false;
+    bool                                   tray_menu_open_ = false;
     bool                                   shown_tray_hint_ = false;
     bool                                   settings_open_ = false;
     bool                                   recv_qr_open_ = false;
     bool                                   really_exiting_ = false;
+    ULONGLONG                              last_deactivated_ms_ = 0;
+    ULONGLONG                              last_tray_dblclk_ms_ = 0;
 
     DropTargetImpl*                        drop_target_ = nullptr;
     FloatingDropWindow                     drop_window_;
