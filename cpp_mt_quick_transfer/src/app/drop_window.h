@@ -47,6 +47,7 @@ private:
     void    handle_dropped_paths(std::vector<std::wstring> paths);
 
     HWND               hwnd_ = nullptr;
+    HICON              mt_icon_ = nullptr;
     DropTargetImpl*    drop_target_ = nullptr;
     bool               drag_active_ = false;
     bool               pinned_target_ = false;

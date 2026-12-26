@@ -25,10 +25,14 @@ constexpr int BTN_RECV       = 1005;
 constexpr int BTN_SETTINGS   = 1007;
 constexpr int BTN_SHELL      = 1006;
 
-constexpr int BTN_ADD_FILES  = 1101;
-constexpr int BTN_ADD_FOLDER = 1102;
-constexpr int BTN_SEND_TEXT  = 1103;
-constexpr int BTN_CLEAR_Q    = 1104;
+constexpr int BTN_ADD_FILES    = 1101;
+constexpr int BTN_ADD_FOLDER   = 1102;
+constexpr int BTN_SEND_TEXT    = 1103;
+constexpr int BTN_CLEAR_Q      = 1104;
+
+constexpr int BTN_ADDR_RECV    = 1201;
+constexpr int BTN_ADDR_SAVEDIR = 1202;
+constexpr int BTN_ADDR_WL      = 1203;
 
 constexpr UINT_PTR TIMER_BG_SCAN      = 101;
 constexpr UINT_PTR TIMER_PROMOTE_TRAY = 102;
@@ -225,8 +229,8 @@ bool MainWindow::create(bool start_hidden, bool open_drop_window) {
     RegisterClassExW(&wc);
 
     int dpi = get_window_dpi(nullptr);
-    int w = scale_dpi(800, dpi);
-    int h = scale_dpi(600, dpi);
+    int w = scale_dpi(840, dpi);
+    int h = scale_dpi(580, dpi);
     RECT wa{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     int x = wa.left + ((wa.right - wa.left) - w) / 2;
@@ -235,13 +239,16 @@ bool MainWindow::create(bool start_hidden, bool open_drop_window) {
     hwnd_ = CreateWindowExW(
         WS_EX_ACCEPTFILES,
         L"MTQT_MainWindow",
-        L"MT 文件快传 — Windows 资源管理器集成版",
+        L"MT 文件快传",
         WS_OVERLAPPEDWINDOW,
         x, y, w, h,
         nullptr, nullptr, GetModuleHandleW(nullptr), this);
     if (!hwnd_) return false;
 
-    apply_fluent_window_style(hwnd_, is_system_dark_mode(), false);
+    {
+        auto pal = get_current_palette();
+        apply_fluent_window_style(hwnd_, pal.dark, false, pal.command_bar);
+    }
 
     drop_target_ = new DropTargetImpl(this);
     if (FAILED(RegisterDragDrop(hwnd_, drop_target_))) {
@@ -1240,6 +1247,16 @@ void MainWindow::on_toolbar_click(int btn_id, RECT btn_rect) {
             status_text_ = "已清空待发送队列";
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
+        case BTN_ADDR_RECV:
+            show_receive_menu(btn_rect);
+            break;
+        case BTN_ADDR_SAVEDIR:
+            SHCreateDirectoryExW(nullptr, save_dir_.c_str(), nullptr);
+            ShellExecuteW(hwnd_, L"open", save_dir_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        case BTN_ADDR_WL:
+            on_open_settings();
+            break;
     }
 }
 
@@ -1250,81 +1267,123 @@ void MainWindow::layout_rects() {
     int ch = rc.bottom - rc.top;
     int dpi = get_window_dpi(hwnd_);
 
-    int pad = scale_dpi(16, dpi);
-    int top = scale_dpi(12, dpi);
-    int bh = scale_dpi(34, dpi);
-    int gap = scale_dpi(8, dpi);
+    // 1. Windows 11 File Explorer Command Bar (top 48px)
+    int cmd_h = scale_dpi(48, dpi);
+    cmd_bar_rect_ = { 0, 0, cw, cmd_h };
 
-    // Top Fluent command bar
     toolbar_btns_.clear();
-    struct Def { int id; std::wstring lbl; int w; bool accent; bool active; };
     bool shell_on = is_shell_extension_registered();
     bool recv_on = receiver_ && receiver_->is_running();
     bool drop_on = drop_window_.is_visible();
 
-    std::vector<Def> defs = {
-        { BTN_SCAN,     scanning_.load() ? L"扫描中..." : L"🔄 扫描局域网", 104, true,  false },
-        { BTN_QR,       L"📷 扫码发送 ▾",                                   106, false, false },
-        { BTN_PAIR,     L"🔢 配对码/IP",                                    98,  false, false },
-        { BTN_DROPWIN,  drop_on ? L"🪟 悬浮窗 ●" : L"🪟 悬浮窗",            86,  false, drop_on },
-        { BTN_RECV,     recv_on ? L"📥 接收中 ● ▾" : L"📥 本机接收 ▾",      106, false, recv_on },
-        { BTN_SETTINGS, L"⚙ 设置与白名单",                                 114, false, false },
-        { BTN_SHELL,    shell_on ? L"🧩 右键 ✓" : L"🧩 安装右键",           86,  false, shell_on },
+    int pad = scale_dpi(12, dpi);
+    int bh = scale_dpi(32, dpi);
+    int by = (cmd_h - bh) / 2;
+    int gap = scale_dpi(4, dpi);
+
+    // Right-pinned Settings button (just like Explorer's right-side Details/Settings button)
+    int set_w = scale_dpi(114, dpi);
+    RECT r_set{ cw - pad - set_w, by, cw - pad, by + bh };
+
+    struct CmdDef {
+        int id; const wchar_t* ico; std::wstring lbl; int w;
+        bool accent; bool active; bool drop; bool dot; bool sep;
     };
+    std::vector<CmdDef> defs = {
+        { BTN_SCAN,    icons::Refresh,    scanning_.load() ? L"扫描中..." : L"扫描",  76,  true,  false,   false, false, true  },
+        { BTN_QR,      icons::QRCode,     L"扫码",                                    80,  false, false,   true,  false, false },
+        { BTN_PAIR,    icons::Dialpad,    L"配对码",                                  78,  false, false,   false, false, true  },
+        { BTN_DROPWIN, icons::OpenNewWin, L"悬浮窗",                                  78,  false, drop_on, false, drop_on, false },
+        { BTN_RECV,    icons::Download,   recv_on ? L"接收中" : L"本机接收",          92,  false, recv_on, true,  recv_on, false },
+        { BTN_SHELL,   shell_on ? icons::CheckMark : icons::Puzzle,
+                       shell_on ? L"右键菜单" : L"安装右键",                          88,  false, shell_on, false, false, false },
+    };
+
     int bx = pad;
-    int by = top;
     for (const auto& d : defs) {
         int bw = scale_dpi(d.w, dpi);
-        if (bx + bw > cw - pad && bx > pad) {
-            bx = pad;
-            by += bh + scale_dpi(6, dpi);
-        }
-        toolbar_btns_.push_back({ d.id, { bx, by, bx + bw, by + bh }, d.lbl, d.accent, d.active });
-        bx += bw + gap;
+        if (bx + bw > r_set.left - scale_dpi(8, dpi)) break;
+        toolbar_btns_.push_back({ d.id, { bx, by, bx + bw, by + bh }, d.ico, d.lbl, d.accent, d.active, d.drop, d.dot, d.sep });
+        bx += bw + gap + (d.sep ? scale_dpi(9, dpi) : 0);
     }
+    toolbar_btns_.push_back({ BTN_SETTINGS, r_set, icons::Settings, L"设置与白名单", false, false, false, false, false });
 
-    int after_bar = by + bh + scale_dpi(14, dpi);
+    // 2. Windows 11 File Explorer Address / Breadcrumb Bar (42px)
+    int addr_h = scale_dpi(42, dpi);
+    addr_bar_rect_ = { 0, cmd_h, cw, cmd_h + addr_h };
 
-    // Drag & Drop Zone
-    int dz_h = scale_dpi(126, dpi);
-    drop_zone_rect_ = { pad, after_bar, cw - pad, after_bar + dz_h };
+    addr_btns_.clear();
+    int box_l = pad;
+    int box_r = cw - pad;
+    int box_t = cmd_h + scale_dpi(6, dpi);
+    int box_b = cmd_h + addr_h - scale_dpi(6, dpi);
+    int seg_t = box_t + scale_dpi(2, dpi);
+    int seg_b = box_b - scale_dpi(2, dpi);
 
-    // Inline buttons at bottom of drop zone
+    int wl_w = scale_dpi(104, dpi);
+    RECT r_wl{ box_r - wl_w - scale_dpi(4, dpi), seg_t, box_r - scale_dpi(4, dpi), seg_b };
+
+    int recv_seg_w = scale_dpi(192, dpi);
+    RECT r_recv_seg{ box_l + scale_dpi(4, dpi), seg_t, box_l + scale_dpi(4, dpi) + recv_seg_w, seg_b };
+
+    int chev_w = scale_dpi(18, dpi);
+    RECT r_dir_seg{ r_recv_seg.right + chev_w, seg_t, std::max<int>(r_recv_seg.right + chev_w + 40, r_wl.left - scale_dpi(8, dpi)), seg_b };
+
+    addr_btns_.push_back({ BTN_ADDR_RECV,    r_recv_seg, icons::Download,   L"", false, recv_on, false, recv_on, false });
+    addr_btns_.push_back({ BTN_ADDR_SAVEDIR, r_dir_seg,  icons::FolderOpen, L"", false, false,   false, false,   false });
+    addr_btns_.push_back({ BTN_ADDR_WL,      r_wl,       icons::Shield,     L"", false, !whitelisted_fps_.empty(), false, false, false });
+
+    // 3. Content Area (Explorer pure white / #191919 canvas)
+    int content_top = addr_bar_rect_.bottom;
+    int cpad = scale_dpi(16, dpi);
+
+    // Compact Fluent Drop & Queue Strip
+    int dz_h = scale_dpi(78, dpi);
+    drop_zone_rect_ = { cpad, content_top + scale_dpi(12, dpi), cw - cpad, content_top + scale_dpi(12, dpi) + dz_h };
+
+    // Right-aligned inline action buttons inside drop strip
     queue_btns_.clear();
     int qbh = scale_dpi(28, dpi);
-    int qby = drop_zone_rect_.bottom - qbh - scale_dpi(10, dpi);
-    int qbx = drop_zone_rect_.left + scale_dpi(14, dpi);
-    struct QDef { int id; std::wstring lbl; int w; };
+    int qby = drop_zone_rect_.top + (dz_h - qbh) / 2;
+    struct QDef { int id; const wchar_t* ico; std::wstring lbl; int w; };
     std::vector<QDef> qdefs = {
-        { BTN_ADD_FILES,  L"+ 选择文件",   92 },
-        { BTN_ADD_FOLDER, L"+ 选择文件夹", 104 },
-        { BTN_SEND_TEXT,  L"📝 发送文本",  96 },
+        { BTN_ADD_FILES,  icons::Add,     L"文件",   68 },
+        { BTN_ADD_FOLDER, icons::Folder,  L"文件夹", 78 },
+        { BTN_SEND_TEXT,  icons::Edit,    L"文本",   68 },
     };
     if (!queued_paths_.empty()) {
-        qdefs.push_back({ BTN_CLEAR_Q, L"清空队列", 80 });
+        qdefs.push_back({ BTN_CLEAR_Q, icons::Delete, L"清空", 64 });
     }
+    int total_qw = 0;
+    for (const auto& q : qdefs) total_qw += scale_dpi(q.w, dpi) + scale_dpi(6, dpi);
+    int qbx = drop_zone_rect_.right - scale_dpi(10, dpi) - total_qw + scale_dpi(6, dpi);
     for (const auto& q : qdefs) {
         int qw = scale_dpi(q.w, dpi);
-        queue_btns_.push_back({ q.id, { qbx, qby, qbx + qw, qby + qbh }, q.lbl, false, false });
-        qbx += qw + scale_dpi(8, dpi);
+        queue_btns_.push_back({ q.id, { qbx, qby, qbx + qw, qby + qbh }, q.ico, q.lbl, false, false, false, false, false });
+        qbx += qw + scale_dpi(6, dpi);
     }
 
-    // Online Peers List Area
-    int status_h = scale_dpi(30, dpi);
-    int list_top = drop_zone_rect_.bottom + scale_dpi(38, dpi);
-    peers_area_rect_ = { pad, list_top, cw - pad, std::max(list_top + 40, ch - status_h - scale_dpi(10, dpi)) };
+    // 4. Explorer Details View Column Header Row (30px)
+    int hdr_top = drop_zone_rect_.bottom + scale_dpi(10, dpi);
+    int hdr_h = scale_dpi(30, dpi);
+    col_hdr_rect_ = { cpad, hdr_top, cw - cpad, hdr_top + hdr_h };
+
+    // 5. Explorer Details View Peer Rows
+    int status_h = scale_dpi(28, dpi);
+    int list_top = col_hdr_rect_.bottom + scale_dpi(4, dpi);
+    peers_area_rect_ = { cpad, list_top, cw - cpad, std::max<int>(list_top + 40, ch - status_h - scale_dpi(6, dpi)) };
 
     peer_cards_.clear();
     auto peers = get_peers_snapshot();
-    int card_h = scale_dpi(66, dpi);
-    int card_gap = scale_dpi(8, dpi);
+    int row_h = scale_dpi(50, dpi);
+    int row_gap = scale_dpi(2, dpi);
     int cy = peers_area_rect_.top - scroll_offset_;
     for (size_t i = 0; i < peers.size(); ++i) {
-        RECT cr{ peers_area_rect_.left, cy, peers_area_rect_.right, cy + card_h };
-        RECT sbtn{ cr.right - scale_dpi(96, dpi), cr.top + scale_dpi(16, dpi),
-                   cr.right - scale_dpi(14, dpi), cr.bottom - scale_dpi(16, dpi) };
+        RECT cr{ peers_area_rect_.left, cy, peers_area_rect_.right, cy + row_h };
+        RECT sbtn{ cr.right - scale_dpi(84, dpi), cr.top + scale_dpi(10, dpi),
+                   cr.right - scale_dpi(10, dpi), cr.bottom - scale_dpi(10, dpi) };
         peer_cards_.push_back({ i, cr, sbtn });
-        cy += card_h + card_gap;
+        cy += row_h + row_gap;
     }
 }
 
@@ -1339,141 +1398,224 @@ void MainWindow::paint() {
     int dpi = get_window_dpi(hwnd_);
     auto pal = get_current_palette();
 
-    HDC mem = CreateCompatibleDC(hdc);
-    HBITMAP hbuf = CreateCompatibleBitmap(hdc, cw, ch);
-    HGDIOBJ obuf = SelectObject(mem, hbuf);
+    D2DCanvas cv;
+    if (!cv.begin(hdc, cw, ch)) {
+        EndPaint(hwnd_, &ps);
+        return;
+    }
 
-    HBRUSH bg = CreateSolidBrush(pal.bg);
-    FillRect(mem, &rc, bg);
-    DeleteObject(bg);
+    float f_ui    = scale_dpi_f(12.5f, dpi);
+    float f_bold  = scale_dpi_f(13.0f, dpi);
+    float f_small = scale_dpi_f(11.5f, dpi);
+    float f_mono  = scale_dpi_f(12.5f, dpi);
+    float f_ico   = scale_dpi_f(14.0f, dpi);
+    float r4      = scale_dpi_f(4.0f, dpi);
+    float r6      = scale_dpi_f(6.0f, dpi);
 
-    SetBkMode(mem, TRANSPARENT);
-    HFONT f_ui    = create_ui_font(9, dpi, false);
-    HFONT f_bold  = create_ui_font(10, dpi, true);
-    HFONT f_title = create_ui_font(11, dpi, true);
-    HFONT f_small = create_ui_font(8, dpi, false);
-    HFONT f_mono  = create_ui_font(11, dpi, true, true);
+    // Base Explorer content canvas
+    cv.clear(pal.canvas);
 
-    auto draw_pill_btn = [&](const ButtonRect& b, HFONT font) {
+    // ============================================================
+    // 1. Explorer Command Bar (top 48px)
+    // ============================================================
+    cv.fill_rect(cmd_bar_rect_, pal.command_bar);
+    cv.draw_line(0, (float)cmd_bar_rect_.bottom - 1, (float)cw, (float)cmd_bar_rect_.bottom - 1, pal.border, 1.0f);
+
+    for (const auto& b : toolbar_btns_) {
         bool hov = (hover_btn_id_ == b.id);
-        COLORREF fill = b.accent ? (hov ? pal.accent_hover : pal.accent)
-                                 : (hov ? pal.surface_selected : (b.active ? pal.drop_bg : pal.surface));
-        COLORREF stroke = b.accent ? pal.accent : (b.active || hov ? pal.border_accent : pal.border);
-        COLORREF fg = b.accent ? pal.accent_text : (b.active ? pal.accent : pal.text_primary);
+        COLORREF fill = CLR_INVALID;
+        COLORREF stroke = CLR_INVALID;
+        COLORREF fg = pal.text_primary;
+        COLORREF ico_col = pal.text_primary;
 
-        HBRUSH br = CreateSolidBrush(fill);
-        HPEN pen = CreatePen(PS_SOLID, 1, stroke);
-        HGDIOBJ ob = SelectObject(mem, br);
-        HGDIOBJ op = SelectObject(mem, pen);
-        RoundRect(mem, b.rect.left, b.rect.top, b.rect.right, b.rect.bottom, scale_dpi(8, dpi), scale_dpi(8, dpi));
-        SelectObject(mem, ob);
-        SelectObject(mem, op);
-        DeleteObject(br);
-        DeleteObject(pen);
+        if (b.accent) {
+            fill = hov ? pal.accent_hover : pal.accent;
+            fg = pal.accent_text;
+            ico_col = pal.accent_text;
+        } else if (hov) {
+            fill = pal.surface_hover;
+            stroke = pal.border;
+        } else if (b.active) {
+            fill = pal.surface_selected;
+            fg = pal.text_primary;
+            ico_col = pal.accent;
+        }
 
-        SelectObject(mem, font);
-        SetTextColor(mem, fg);
-        RECT tr = b.rect;
-        DrawTextW(mem, b.label.c_str(), static_cast<int>(b.label.size()), &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    };
+        if (fill != CLR_INVALID || stroke != CLR_INVALID) {
+            cv.fill_round_rect(b.rect, r4, fill, 1.0f, stroke, 1.0f);
+        }
 
-    HGDIOBJ of0 = SelectObject(mem, f_ui);
+        int x = b.rect.left + scale_dpi(9, dpi);
+        if (b.icon) {
+            RECT ir{ x, b.rect.top, x + scale_dpi(16, dpi), b.rect.bottom };
+            cv.draw_icon(b.icon, ir, f_ico, b.dot ? pal.success : ico_col);
+            x += scale_dpi(20, dpi);
+        }
+        int right_pad = b.dropdown ? scale_dpi(18, dpi) : scale_dpi(8, dpi);
+        RECT tr{ x, b.rect.top, b.rect.right - right_pad, b.rect.bottom };
+        cv.draw_text(b.label, tr, f_ui, fg, b.accent, D2DCanvas::Align::Left);
 
-    // 1. Toolbar buttons
-    for (const auto& b : toolbar_btns_) draw_pill_btn(b, f_ui);
+        if (b.dropdown) {
+            RECT cr{ b.rect.right - scale_dpi(18, dpi), b.rect.top, b.rect.right - scale_dpi(4, dpi), b.rect.bottom };
+            cv.draw_icon(icons::ChevronDown, cr, scale_dpi_f(9.0f, dpi), b.accent ? pal.accent_text : pal.text_secondary);
+        }
+        if (b.sep_after) {
+            float sx = (float)(b.rect.right + scale_dpi(6, dpi));
+            cv.draw_line(sx, (float)(b.rect.top + scale_dpi(6, dpi)),
+                         sx, (float)(b.rect.bottom - scale_dpi(6, dpi)), pal.control_border, 1.0f);
+        }
+    }
 
-    // 2. Drag & Drop Zone Card
+    // ============================================================
+    // 2. Explorer Breadcrumb Address Bar (42px)
+    // ============================================================
+    cv.fill_rect(addr_bar_rect_, pal.bg);
+    cv.draw_line(0, (float)addr_bar_rect_.bottom - 1, (float)cw, (float)addr_bar_rect_.bottom - 1, pal.border, 1.0f);
+
+    int pad = scale_dpi(12, dpi);
+    RECT addr_box{ pad, addr_bar_rect_.top + scale_dpi(6, dpi), cw - pad, addr_bar_rect_.bottom - scale_dpi(6, dpi) };
+    cv.fill_round_rect(addr_box, r4, pal.surface, 1.0f, pal.control_border, 1.0f);
+
+    bool recv_on = receiver_ && receiver_->is_running();
+    auto ips = get_preferred_lan_ipv4_addresses();
+    std::wstring ip_w = utf8_to_wide(ips.empty() ? "127.0.0.1" : ips[0]);
+
+    for (const auto& ab : addr_btns_) {
+        bool hov = (hover_btn_id_ == ab.id);
+        if (ab.id == BTN_ADDR_WL) {
+            COLORREF fill = hov ? pal.surface_selected : (ab.active ? pal.success_bg : pal.bg);
+            COLORREF stroke = hov ? pal.accent : (ab.active ? pal.success : pal.border);
+            cv.fill_round_rect(ab.rect, r4, fill, 1.0f, stroke, 1.0f);
+            RECT ir{ ab.rect.left + scale_dpi(7, dpi), ab.rect.top, ab.rect.left + scale_dpi(22, dpi), ab.rect.bottom };
+            cv.draw_icon(ab.icon, ir, scale_dpi_f(12.0f, dpi), ab.active ? pal.success : pal.text_secondary);
+            std::wstring wtxt = L"白名单 " + std::to_wstring(whitelisted_fps_.size()) + L" 台";
+            RECT tr{ ir.right + scale_dpi(4, dpi), ab.rect.top, ab.rect.right - scale_dpi(6, dpi), ab.rect.bottom };
+            cv.draw_text(wtxt, tr, f_small, ab.active ? pal.success : pal.text_secondary, ab.active);
+            continue;
+        }
+        if (hov) {
+            cv.fill_round_rect(ab.rect, r4, pal.surface_hover, 1.0f, pal.border, 1.0f);
+        }
+        if (ab.id == BTN_ADDR_RECV) {
+            float dx = (float)(ab.rect.left + scale_dpi(10, dpi));
+            float dy = (float)((ab.rect.top + ab.rect.bottom) / 2);
+            cv.fill_circle(dx, dy, scale_dpi_f(3.5f, dpi), recv_on ? pal.success : pal.text_tertiary);
+            std::wstring rtxt = recv_on
+                ? (L"本机接收  " + ip_w + L":" + std::to_wstring(receiver_->listen_port()))
+                : L"本机接收已暂停（点击开启）";
+            RECT tr{ ab.rect.left + scale_dpi(20, dpi), ab.rect.top, ab.rect.right - scale_dpi(4, dpi), ab.rect.bottom };
+            cv.draw_text(rtxt, tr, f_small, recv_on ? pal.text_primary : pal.text_secondary, recv_on);
+
+            // Explorer breadcrumb chevron ">"
+            RECT chev{ ab.rect.right, ab.rect.top, ab.rect.right + scale_dpi(18, dpi), ab.rect.bottom };
+            cv.draw_icon(icons::ChevronRight, chev, scale_dpi_f(9.5f, dpi), pal.text_tertiary);
+        } else if (ab.id == BTN_ADDR_SAVEDIR) {
+            RECT ir{ ab.rect.left + scale_dpi(6, dpi), ab.rect.top, ab.rect.left + scale_dpi(22, dpi), ab.rect.bottom };
+            cv.draw_icon(icons::FolderOpen, ir, scale_dpi_f(13.0f, dpi), pal.accent);
+            RECT tr{ ir.right + scale_dpi(5, dpi), ab.rect.top, ab.rect.right - scale_dpi(6, dpi), ab.rect.bottom };
+            cv.draw_text(L"保存到: " + save_dir_, tr, f_small, pal.text_secondary);
+        }
+    }
+
+    // ============================================================
+    // 3. Compact Explorer Drag & Queue Strip
+    // ============================================================
     {
-        HBRUSH br = CreateSolidBrush(drag_over_zone_ ? pal.drop_active : pal.drop_bg);
-        HPEN pen = CreatePen(drag_over_zone_ ? PS_SOLID : PS_DASH, drag_over_zone_ ? 2 : 1,
-                             drag_over_zone_ ? pal.accent : pal.border_accent);
-        HGDIOBJ ob = SelectObject(mem, br);
-        HGDIOBJ op = SelectObject(mem, pen);
-        RoundRect(mem, drop_zone_rect_.left, drop_zone_rect_.top, drop_zone_rect_.right, drop_zone_rect_.bottom,
-                  scale_dpi(12, dpi), scale_dpi(12, dpi));
-        SelectObject(mem, ob);
-        SelectObject(mem, op);
-        DeleteObject(br);
-        DeleteObject(pen);
+        cv.fill_round_rect(drop_zone_rect_, r6,
+                           drag_over_zone_ ? pal.drop_active : pal.drop_bg, 1.0f,
+                           drag_over_zone_ ? pal.accent : pal.control_border,
+                           drag_over_zone_ ? 2.0f : 1.0f,
+                           !drag_over_zone_);
 
-        SelectObject(mem, f_title);
-        SetTextColor(mem, drag_over_zone_ ? pal.accent : pal.text_primary);
-        RECT rt1{ drop_zone_rect_.left + scale_dpi(16, dpi), drop_zone_rect_.top + scale_dpi(14, dpi),
-                  drop_zone_rect_.right - scale_dpi(16, dpi), drop_zone_rect_.top + scale_dpi(42, dpi) };
+        int iz = scale_dpi(38, dpi);
+        int ix = drop_zone_rect_.left + scale_dpi(14, dpi);
+        int iy = drop_zone_rect_.top + (drop_zone_rect_.bottom - drop_zone_rect_.top - iz) / 2;
+        cv.fill_round_rect({ ix, iy, ix + iz, iy + iz }, r6, pal.surface, 1.0f, pal.border, 1.0f);
+        cv.draw_icon(queued_paths_.empty() ? icons::Upload : icons::Document,
+                     { ix, iy, ix + iz, iy + iz }, scale_dpi_f(17.0f, dpi), pal.accent);
+
+        int text_r = queue_btns_.empty() ? (drop_zone_rect_.right - scale_dpi(12, dpi))
+                                         : (queue_btns_.front().rect.left - scale_dpi(12, dpi));
+        int tx = ix + iz + scale_dpi(12, dpi);
+
         std::wstring main_txt;
         if (drag_over_zone_) {
-            main_txt = L"松开即可添加到发送队列（也可直接拖到下方设备卡片上立即发送）";
+            main_txt = L"松开添加到发送队列（也可直接拖放到下方任意设备行立即发送）";
         } else if (queued_paths_.empty()) {
             main_txt = L"将文件或文件夹拖放到此处（支持多选，或直接拖到下方在线设备）";
         } else {
-            main_txt = L"已准备发送 " + std::to_wstring(queued_paths_.size()) + L" 项：";
+            main_txt = L"待发送队列 (" + std::to_wstring(queued_paths_.size()) + L" 项)：";
             for (size_t i = 0; i < std::min<size_t>(queued_paths_.size(), 3); ++i) {
                 if (i > 0) main_txt += L"、";
                 main_txt += path_basename(queued_paths_[i]);
             }
             if (queued_paths_.size() > 3) main_txt += L" 等";
         }
-        DrawTextW(mem, main_txt.c_str(), static_cast<int>(main_txt.size()), &rt1,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        RECT rt1{ tx, drop_zone_rect_.top + scale_dpi(14, dpi), text_r, drop_zone_rect_.top + scale_dpi(38, dpi) };
+        cv.draw_text(main_txt, rt1, f_bold, drag_over_zone_ ? pal.accent : pal.text_primary, true);
 
-        SelectObject(mem, f_small);
-        SetTextColor(mem, pal.text_secondary);
-        RECT rt2{ drop_zone_rect_.left + scale_dpi(16, dpi), drop_zone_rect_.top + scale_dpi(44, dpi),
-                  drop_zone_rect_.right - scale_dpi(16, dpi), drop_zone_rect_.top + scale_dpi(66, dpi) };
-        std::wstring recv_info;
-        if (receiver_ && receiver_->is_running()) {
-            auto ips = get_preferred_lan_ipv4_addresses();
-            std::wstring ip_w = utf8_to_wide(ips.empty() ? "127.0.0.1" : ips[0]);
-            recv_info = L"● 本机接收已开启 (" + ip_w + L":" + std::to_wstring(receiver_->listen_port()) +
-                        L")  •  保存目录: " + save_dir_ +
-                        L"  •  永久白名单: " + std::to_wstring(whitelisted_fps_.size()) + L" 台";
-        } else {
-            recv_info = L"○ 本机接收已暂停（点击上方「本机接收」开启后手机 MT 管理器可扫描本机）  •  保存目录: " + save_dir_;
+        RECT rt2{ tx, drop_zone_rect_.top + scale_dpi(40, dpi), text_r, drop_zone_rect_.bottom - scale_dpi(12, dpi) };
+        cv.draw_text(L"支持资源管理器右键动态接管快传 · 4 通道并行高速传输 · 兼容 MT 管理器与 Python 双端",
+                     rt2, f_small, pal.text_secondary);
+
+        for (const auto& qb : queue_btns_) {
+            bool hov = (hover_btn_id_ == qb.id);
+            cv.fill_round_rect(qb.rect, r4,
+                               hov ? pal.surface_hover : pal.surface, 1.0f,
+                               hov ? pal.border_accent : pal.control_border, 1.0f);
+            RECT ir{ qb.rect.left + scale_dpi(7, dpi), qb.rect.top, qb.rect.left + scale_dpi(21, dpi), qb.rect.bottom };
+            cv.draw_icon(qb.icon, ir, scale_dpi_f(11.5f, dpi), hov ? pal.accent : pal.text_secondary);
+            RECT tr{ ir.right + scale_dpi(3, dpi), qb.rect.top, qb.rect.right - scale_dpi(6, dpi), qb.rect.bottom };
+            cv.draw_text(qb.label, tr, f_small, pal.text_primary);
         }
-        DrawTextW(mem, recv_info.c_str(), static_cast<int>(recv_info.size()),
-                  &rt2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-        for (const auto& qb : queue_btns_) draw_pill_btn(qb, f_small);
     }
 
-    // 3. Section Header for Online LAN Devices
+    // ============================================================
+    // 4. Explorer Details View Column Header Row
+    // ============================================================
     auto peers = get_peers_snapshot();
-    {
-        SelectObject(mem, f_bold);
-        SetTextColor(mem, pal.text_primary);
-        RECT rh{ drop_zone_rect_.left, drop_zone_rect_.bottom + scale_dpi(12, dpi),
-                 drop_zone_rect_.right, drop_zone_rect_.bottom + scale_dpi(34, dpi) };
-        std::wstring title = L"局域网在线接收端 (" + std::to_wstring(peers.size()) +
-                             L")   —   MT 管理器 / Python 接收端";
-        DrawTextW(mem, title.c_str(), static_cast<int>(title.size()), &rh, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    int col_name_l = col_hdr_rect_.left + scale_dpi(12, dpi);
+    int col_act_l  = col_hdr_rect_.right - scale_dpi(96, dpi);
+    int col_sas_l  = col_act_l - scale_dpi(114, dpi);
+    int col_addr_l = col_sas_l - scale_dpi(184, dpi);
+    if (col_addr_l < col_name_l + scale_dpi(160, dpi)) {
+        col_addr_l = col_name_l + scale_dpi(160, dpi);
     }
 
-    // 4. Online Devices List (clipped to peers_area_rect_)
-    SaveDC(mem);
-    IntersectClipRect(mem, peers_area_rect_.left, peers_area_rect_.top, peers_area_rect_.right, peers_area_rect_.bottom);
+    {
+        cv.draw_line((float)col_hdr_rect_.left, (float)col_hdr_rect_.bottom - 1,
+                     (float)col_hdr_rect_.right, (float)col_hdr_rect_.bottom - 1, pal.border, 1.0f);
+        auto draw_col = [&](int x1, int x2, const std::wstring& title, bool sep) {
+            RECT r{ x1 + scale_dpi(4, dpi), col_hdr_rect_.top, x2 - scale_dpi(4, dpi), col_hdr_rect_.bottom };
+            cv.draw_text(title, r, f_small, pal.text_tertiary);
+            if (sep) {
+                cv.draw_line((float)x2, (float)(col_hdr_rect_.top + scale_dpi(6, dpi)),
+                             (float)x2, (float)(col_hdr_rect_.bottom - scale_dpi(6, dpi)), pal.border, 1.0f);
+            }
+        };
+        draw_col(col_name_l, col_addr_l, L"设备名称 (" + std::to_wstring(peers.size()) + L")", true);
+        draw_col(col_addr_l, col_sas_l,  L"局域网地址", true);
+        draw_col(col_sas_l,  col_act_l,  L"安全配对码", true);
+        draw_col(col_act_l,  col_hdr_rect_.right, L"操作", false);
+    }
 
+    // ============================================================
+    // 5. Explorer Details View Online Device Rows
+    // ============================================================
+    cv.push_clip(peers_area_rect_);
     if (peers.empty()) {
-        HBRUSH eb = CreateSolidBrush(pal.surface);
-        HPEN ep = CreatePen(PS_SOLID, 1, pal.border);
-        HGDIOBJ ob = SelectObject(mem, eb);
-        HGDIOBJ op = SelectObject(mem, ep);
-        RoundRect(mem, peers_area_rect_.left, peers_area_rect_.top,
-                  peers_area_rect_.right, peers_area_rect_.top + scale_dpi(96, dpi),
-                  scale_dpi(10, dpi), scale_dpi(10, dpi));
-        SelectObject(mem, ob);
-        SelectObject(mem, op);
-        DeleteObject(eb);
-        DeleteObject(ep);
-
-        SelectObject(mem, f_ui);
-        SetTextColor(mem, pal.text_secondary);
-        RECT er{ peers_area_rect_.left + 16, peers_area_rect_.top + 16,
-                 peers_area_rect_.right - 16, peers_area_rect_.top + scale_dpi(84, dpi) };
-        DrawTextW(mem,
-            scanning_.load()
-                ? L"正在扫描局域网在线的 MT 管理器与 Python 接收端，请稍候..."
-                : L"暂未发现局域网在线接收端。\n请确认手机 MT 管理器已打开「文件快传 -> 接收」且在同一 Wi-Fi 下，\n或点击上方「📷 扫码发送」/「🔢 配对码 / IP」直接连接。",
-            -1, &er, DT_CENTER | DT_WORDBREAK);
+        int cy_mid = peers_area_rect_.top + scale_dpi(28, dpi);
+        cv.draw_icon(icons::Phone,
+                     { peers_area_rect_.left, cy_mid, peers_area_rect_.right, cy_mid + scale_dpi(34, dpi) },
+                     scale_dpi_f(28.0f, dpi), pal.text_tertiary);
+        RECT er1{ peers_area_rect_.left + scale_dpi(24, dpi), cy_mid + scale_dpi(40, dpi),
+                  peers_area_rect_.right - scale_dpi(24, dpi), cy_mid + scale_dpi(64, dpi) };
+        cv.draw_text(scanning_.load() ? L"正在物理局域网实时扫描在线设备..." : L"暂未发现局域网在线接收端",
+                     er1, f_bold, pal.text_secondary, true, D2DCanvas::Align::Center);
+        RECT er2{ peers_area_rect_.left + scale_dpi(24, dpi), cy_mid + scale_dpi(66, dpi),
+                  peers_area_rect_.right - scale_dpi(24, dpi), cy_mid + scale_dpi(104, dpi) };
+        cv.draw_text(L"请确认手机 MT 管理器已打开「文件快传 -> 接收」并处于同一 Wi-Fi，或点击上方「扫码」/「配对码」直连",
+                     er2, f_small, pal.text_tertiary, false, D2DCanvas::Align::Center, false);
     } else {
         for (const auto& card : peer_cards_) {
             if (card.card_rect.bottom < peers_area_rect_.top || card.card_rect.top > peers_area_rect_.bottom) continue;
@@ -1483,145 +1625,126 @@ void MainWindow::paint() {
             bool hov = (idx == hover_peer_idx_);
             bool ddrop = (idx == drag_over_peer_);
             bool is_pin = has_pinned_ && !pinned_fp_.empty() && p.fingerprint == pinned_fp_;
-
-            COLORREF fill = ddrop ? pal.drop_active : (sel ? pal.surface_selected : (hov ? pal.surface_hover : pal.surface));
-            COLORREF stroke = (ddrop || sel) ? pal.accent : pal.border;
-            HBRUSH cb = CreateSolidBrush(fill);
-            HPEN cp = CreatePen(PS_SOLID, ddrop ? 2 : 1, stroke);
-            HGDIOBJ ob = SelectObject(mem, cb);
-            HGDIOBJ op = SelectObject(mem, cp);
-            RoundRect(mem, card.card_rect.left, card.card_rect.top, card.card_rect.right, card.card_rect.bottom,
-                      scale_dpi(10, dpi), scale_dpi(10, dpi));
-            SelectObject(mem, ob);
-            SelectObject(mem, op);
-            DeleteObject(cb);
-            DeleteObject(cp);
-
-            // Device badge icon circle
-            int icon_sz = scale_dpi(40, dpi);
-            int ix = card.card_rect.left + scale_dpi(14, dpi);
-            int iy = card.card_rect.top + (card.card_rect.bottom - card.card_rect.top - icon_sz) / 2;
-            RECT ir{ ix, iy, ix + icon_sz, iy + icon_sz };
-            HBRUSH ib = CreateSolidBrush(pal.drop_bg);
-            HPEN ip = CreatePen(PS_SOLID, 1, pal.border);
-            HGDIOBJ oib = SelectObject(mem, ib);
-            HGDIOBJ oip = SelectObject(mem, ip);
-            Ellipse(mem, ir.left, ir.top, ir.right, ir.bottom);
-            SelectObject(mem, oib);
-            SelectObject(mem, oip);
-            DeleteObject(ib);
-            DeleteObject(ip);
-
-            SelectObject(mem, f_title);
-            SetTextColor(mem, pal.accent);
-            const wchar_t* glyph = (p.device_type == "phone") ? L"📱" : (p.device_type == "tablet" ? L"📲" : L"💻");
-            DrawTextW(mem, glyph, -1, &ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-            // Device Name + Address
-            int tx = ir.right + scale_dpi(12, dpi);
-            int sas_w = scale_dpi(116, dpi);
-            int sas_x = card.send_btn_rect.left - sas_w - scale_dpi(12, dpi);
-
-            SelectObject(mem, f_bold);
-            SetTextColor(mem, pal.text_primary);
             bool is_wl = !p.fingerprint.empty() && whitelisted_fps_.count(p.fingerprint) > 0;
-            std::wstring wname = utf8_to_wide(p.name) +
-                                 (is_wl ? L"  [白名单]" : L"") +
-                                 (is_pin ? L"  [悬浮默认]" : L"");
-            RECT rname{ tx, card.card_rect.top + scale_dpi(10, dpi), sas_x - 8, card.card_rect.top + scale_dpi(34, dpi) };
-            DrawTextW(mem, wname.c_str(), static_cast<int>(wname.size()), &rname,
-                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-            SelectObject(mem, f_small);
-            SetTextColor(mem, pal.text_secondary);
-            std::wstring wsub = utf8_to_wide(p.host + ":" + std::to_string(p.port) + "   •   发现方式: " + p.source);
-            RECT rsub{ tx, card.card_rect.top + scale_dpi(36, dpi), sas_x - 8, card.card_rect.bottom - scale_dpi(8, dpi) };
-            DrawTextW(mem, wsub.c_str(), static_cast<int>(wsub.size()), &rsub,
-                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-            // 6-digit SAS Pairing Code Badge
-            if (!p.pairing_code.empty()) {
-                RECT rsas{ sas_x, card.card_rect.top + scale_dpi(14, dpi), sas_x + sas_w, card.card_rect.bottom - scale_dpi(14, dpi) };
-                HBRUSH sb = CreateSolidBrush(pal.drop_bg);
-                HPEN sp = CreatePen(PS_SOLID, 1, pal.border);
-                HGDIOBJ osb = SelectObject(mem, sb);
-                HGDIOBJ osp = SelectObject(mem, sp);
-                RoundRect(mem, rsas.left, rsas.top, rsas.right, rsas.bottom, scale_dpi(6, dpi), scale_dpi(6, dpi));
-                SelectObject(mem, osb);
-                SelectObject(mem, osp);
-                DeleteObject(sb);
-                DeleteObject(sp);
-
-                SelectObject(mem, f_small);
-                SetTextColor(mem, pal.text_secondary);
-                RECT rsl{ rsas.left, rsas.top + 1, rsas.right, rsas.top + scale_dpi(14, dpi) };
-                DrawTextW(mem, L"配对码", -1, &rsl, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-                SelectObject(mem, f_mono);
-                SetTextColor(mem, pal.accent);
-                RECT rsv{ rsas.left, rsas.top + scale_dpi(13, dpi), rsas.right, rsas.bottom - 1 };
-                std::wstring wc = utf8_to_wide(p.pairing_code);
-                DrawTextW(mem, wc.c_str(), static_cast<int>(wc.size()), &rsv, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            COLORREF fill = CLR_INVALID;
+            COLORREF stroke = CLR_INVALID;
+            if (ddrop) {
+                fill = pal.drop_active;
+                stroke = pal.accent;
+            } else if (sel) {
+                fill = pal.surface_selected;
+            } else if (hov) {
+                fill = pal.surface_hover;
+            }
+            if (fill != CLR_INVALID || stroke != CLR_INVALID) {
+                cv.fill_round_rect(card.card_rect, r4, fill, 1.0f, stroke, ddrop ? 1.5f : 1.0f);
             }
 
-            // Right-side Fluent Send Button
-            bool btn_hov = hov && hover_peer_send_;
-            HBRUSH sb2 = CreateSolidBrush(btn_hov ? pal.accent_hover : pal.accent);
-            HPEN sp2 = CreatePen(PS_SOLID, 1, pal.accent);
-            HGDIOBJ osb2 = SelectObject(mem, sb2);
-            HGDIOBJ osp2 = SelectObject(mem, sp2);
-            RoundRect(mem, card.send_btn_rect.left, card.send_btn_rect.top,
-                      card.send_btn_rect.right, card.send_btn_rect.bottom,
-                      scale_dpi(7, dpi), scale_dpi(7, dpi));
-            SelectObject(mem, osb2);
-            SelectObject(mem, osp2);
-            DeleteObject(sb2);
-            DeleteObject(sp2);
+            // Iconic Windows 11 3px rounded left accent selection indicator pill
+            if (sel || ddrop) {
+                float pw = scale_dpi_f(3.0f, dpi);
+                float ph = scale_dpi_f(20.0f, dpi);
+                float py = (card.card_rect.top + card.card_rect.bottom - ph) * 0.5f;
+                cv.fill_round_rect_f(D2D1::RectF((float)card.card_rect.left + 2.0f, py,
+                                                 (float)card.card_rect.left + 2.0f + pw, py + ph),
+                                     pw * 0.5f, pal.accent);
+            }
 
-            SelectObject(mem, f_ui);
-            SetTextColor(mem, pal.accent_text);
-            RECT rbt = card.send_btn_rect;
-            DrawTextW(mem, ddrop ? L"松开发送" : L"发送", -1, &rbt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            // Device vector icon badge
+            int isz = scale_dpi(32, dpi);
+            int ix = card.card_rect.left + scale_dpi(12, dpi);
+            int iy = card.card_rect.top + (card.card_rect.bottom - card.card_rect.top - isz) / 2;
+            RECT ir{ ix, iy, ix + isz, iy + isz };
+            cv.fill_round_rect(ir, r6, pal.drop_bg, 1.0f, pal.border, 1.0f);
+            const wchar_t* glyph = (p.device_type == "phone") ? icons::Phone
+                                   : (p.device_type == "tablet" ? icons::Tablet : icons::ThisPC);
+            cv.draw_icon(glyph, ir, scale_dpi_f(15.0f, dpi), pal.accent);
+
+            // Column 1: Device Name + inline pill badges ([白名单], [默认])
+            int nx = ir.right + scale_dpi(10, dpi);
+            int name_max_r = col_addr_l - scale_dpi(8, dpi);
+            std::wstring wname = utf8_to_wide(p.name);
+            int badge_reserved = (is_wl ? scale_dpi(54, dpi) : 0) + (is_pin ? scale_dpi(48, dpi) : 0);
+            int name_w = std::min<int>(name_max_r - nx - badge_reserved,
+                                       static_cast<int>(cv.measure_text_width(wname, f_bold, true)) + scale_dpi(6, dpi));
+            name_w = std::max<int>(name_w, scale_dpi(60, dpi));
+            RECT rn{ nx, card.card_rect.top, std::min<int>(nx + name_w, name_max_r), card.card_rect.bottom };
+            cv.draw_text(wname, rn, f_bold, pal.text_primary, true);
+
+            int bx_badge = rn.right + scale_dpi(4, dpi);
+            int bh_badge = scale_dpi(18, dpi);
+            int by_badge = card.card_rect.top + (card.card_rect.bottom - card.card_rect.top - bh_badge) / 2;
+            if (is_wl && bx_badge + scale_dpi(48, dpi) <= name_max_r) {
+                RECT rwl{ bx_badge, by_badge, bx_badge + scale_dpi(48, dpi), by_badge + bh_badge };
+                cv.fill_round_rect(rwl, scale_dpi_f(9.0f, dpi), pal.success_bg);
+                cv.draw_text(L"白名单", rwl, scale_dpi_f(10.0f, dpi), pal.success, true, D2DCanvas::Align::Center);
+                bx_badge = rwl.right + scale_dpi(4, dpi);
+            }
+            if (is_pin && bx_badge + scale_dpi(42, dpi) <= name_max_r) {
+                RECT rpin{ bx_badge, by_badge, bx_badge + scale_dpi(42, dpi), by_badge + bh_badge };
+                cv.fill_round_rect(rpin, scale_dpi_f(9.0f, dpi), pal.drop_bg, 1.0f, pal.accent, 0.8f);
+                cv.draw_text(L"默认", rpin, scale_dpi_f(10.0f, dpi), pal.accent, true, D2DCanvas::Align::Center);
+            }
+
+            // Column 2: LAN IP:Port & Discovery Source
+            RECT raddr{ col_addr_l + scale_dpi(4, dpi), card.card_rect.top, col_sas_l - scale_dpi(6, dpi), card.card_rect.bottom };
+            std::wstring waddr = utf8_to_wide(p.host + ":" + std::to_string(p.port) + " · " + p.source);
+            cv.draw_text(waddr, raddr, f_small, pal.text_secondary);
+
+            // Column 3: 6-digit SAS Code Pill
+            if (!p.pairing_code.empty()) {
+                RECT rsas{ col_sas_l + scale_dpi(6, dpi), card.card_rect.top + scale_dpi(12, dpi),
+                           col_act_l - scale_dpi(12, dpi), card.card_rect.bottom - scale_dpi(12, dpi) };
+                cv.fill_round_rect(rsas, r4, pal.bg, 1.0f, pal.border, 1.0f);
+                cv.draw_text(utf8_to_wide(p.pairing_code), rsas, f_mono, pal.accent, true, D2DCanvas::Align::Center, true, true);
+            }
+
+            // Column 4: Fluent Send Action Button
+            bool btn_hov = hov && hover_peer_send_;
+            COLORREF bfill = (btn_hov || ddrop) ? pal.accent_hover : (sel || hov ? pal.accent : pal.surface);
+            COLORREF bstroke = (btn_hov || ddrop || sel || hov) ? pal.accent : pal.control_border;
+            COLORREF bfg = (btn_hov || ddrop || sel || hov) ? pal.accent_text : pal.text_primary;
+            cv.fill_round_rect(card.send_btn_rect, r4, bfill, 1.0f, bstroke, 1.0f);
+
+            RECT rbi{ card.send_btn_rect.left + scale_dpi(10, dpi), card.send_btn_rect.top,
+                      card.send_btn_rect.left + scale_dpi(24, dpi), card.send_btn_rect.bottom };
+            cv.draw_icon(icons::Send, rbi, scale_dpi_f(11.5f, dpi), bfg);
+            RECT rbt{ rbi.right + scale_dpi(4, dpi), card.send_btn_rect.top,
+                      card.send_btn_rect.right - scale_dpi(6, dpi), card.send_btn_rect.bottom };
+            cv.draw_text(ddrop ? L"松开" : L"发送", rbt, f_small, bfg, true);
         }
     }
-    RestoreDC(mem, -1);
+    cv.pop_clip();
 
-    // 5. Bottom Status Bar
-    int status_h = scale_dpi(30, dpi);
+    // ============================================================
+    // 6. Explorer Bottom Status Bar (28px)
+    // ============================================================
+    int status_h = scale_dpi(28, dpi);
     RECT sbar{ 0, ch - status_h, cw, ch };
-    HBRUSH sbg = CreateSolidBrush(pal.surface);
-    FillRect(mem, &sbar, sbg);
-    DeleteObject(sbg);
-    HPEN top_line = CreatePen(PS_SOLID, 1, pal.border);
-    HGDIOBJ opl = SelectObject(mem, top_line);
-    MoveToEx(mem, 0, sbar.top, nullptr);
-    LineTo(mem, cw, sbar.top);
-    SelectObject(mem, opl);
-    DeleteObject(top_line);
+    cv.fill_rect(sbar, pal.bg);
+    cv.draw_line(0, (float)sbar.top, (float)cw, (float)sbar.top, pal.border, 1.0f);
 
-    SelectObject(mem, f_small);
-    SetTextColor(mem, pal.text_secondary);
-    RECT stxt{ scale_dpi(14, dpi), sbar.top, cw - scale_dpi(14, dpi), sbar.bottom };
-    std::wstring wstatus = utf8_to_wide(status_text_);
-    DrawTextW(mem, wstatus.c_str(), static_cast<int>(wstatus.size()), &stxt,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    std::wstring cnt_txt = std::to_wstring(peers.size()) + L" 台在线设备";
+    RECT rcnt{ scale_dpi(14, dpi), sbar.top, scale_dpi(106, dpi), sbar.bottom };
+    cv.draw_text(cnt_txt, rcnt, f_small, pal.text_secondary);
+    cv.draw_line((float)rcnt.right, (float)(sbar.top + scale_dpi(6, dpi)),
+                 (float)rcnt.right, (float)(sbar.bottom - scale_dpi(6, dpi)), pal.control_border, 1.0f);
 
-    SelectObject(mem, of0);
-    DeleteObject(f_ui);
-    DeleteObject(f_bold);
-    DeleteObject(f_title);
-    DeleteObject(f_small);
-    DeleteObject(f_mono);
+    int proto_w = scale_dpi(134, dpi);
+    RECT rproto{ cw - proto_w - scale_dpi(12, dpi), sbar.top, cw - scale_dpi(12, dpi), sbar.bottom };
+    cv.draw_text(L"MTQ5 v5 · TLSv1.2", rproto, f_small, pal.text_tertiary, false, D2DCanvas::Align::Right);
 
-    BitBlt(hdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, obuf);
-    DeleteObject(hbuf);
-    DeleteDC(mem);
+    RECT stxt{ rcnt.right + scale_dpi(10, dpi), sbar.top, rproto.left - scale_dpi(8, dpi), sbar.bottom };
+    cv.draw_text(utf8_to_wide(status_text_), stxt, f_small, pal.text_secondary);
+
+    cv.end_and_blit();
     EndPaint(hwnd_, &ps);
 }
 
 void MainWindow::refresh_theme() {
-    apply_fluent_window_style(hwnd_, is_system_dark_mode(), false);
+    auto pal = get_current_palette();
+    apply_fluent_window_style(hwnd_, pal.dark, false, pal.command_bar);
     drop_window_.refresh_theme();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -1803,6 +1926,11 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                 if (PtInRect(&b.rect, pt)) { new_btn = b.id; break; }
             }
             if (!new_btn) {
+                for (const auto& b : addr_btns_) {
+                    if (PtInRect(&b.rect, pt)) { new_btn = b.id; break; }
+                }
+            }
+            if (!new_btn) {
                 for (const auto& b : queue_btns_) {
                     if (PtInRect(&b.rect, pt)) { new_btn = b.id; break; }
                 }
@@ -1824,11 +1952,24 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                 hover_peer_send_ = new_send;
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd_, 0 };
+            TrackMouseEvent(&tme);
             return 0;
         }
+        case WM_MOUSELEAVE:
+            if (hover_btn_id_ != 0 || hover_peer_idx_ != -1 || hover_peer_send_) {
+                hover_btn_id_ = 0;
+                hover_peer_idx_ = -1;
+                hover_peer_send_ = false;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
         case WM_LBUTTONDOWN: {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             for (const auto& b : toolbar_btns_) {
+                if (PtInRect(&b.rect, pt)) { on_toolbar_click(b.id, b.rect); return 0; }
+            }
+            for (const auto& b : addr_btns_) {
                 if (PtInRect(&b.rect, pt)) { on_toolbar_click(b.id, b.rect); return 0; }
             }
             for (const auto& b : queue_btns_) {
@@ -1888,7 +2029,7 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
             scroll_offset_ = std::max(0, scroll_offset_ - delta / 2);
             int dpi = get_window_dpi(hwnd_);
-            int total_h = static_cast<int>(get_peers_snapshot().size()) * scale_dpi(74, dpi);
+            int total_h = static_cast<int>(get_peers_snapshot().size()) * scale_dpi(52, dpi);
             int view_h = peers_area_rect_.bottom - peers_area_rect_.top;
             int max_scroll = std::max(0, total_h - view_h);
             scroll_offset_ = std::min(scroll_offset_, max_scroll);

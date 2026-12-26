@@ -105,6 +105,7 @@ LRESULT CALLBACK SendDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 scale_dpi(344, dpi), scale_dpi(224, dpi), scale_dpi(104, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDCANCEL), nullptr, nullptr);
             SendMessageW(st->btn_cancel, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(st->btn_cancel, pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
             return 0;
         }
         case WM_APP_SEND_STAGE:
@@ -168,13 +169,12 @@ LRESULT CALLBACK SendDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int dpi = get_window_dpi(hwnd);
             auto pal = get_current_palette();
 
-            HDC mem = CreateCompatibleDC(hdc);
-            HBITMAP hbuf = CreateCompatibleBitmap(hdc, cw, ch);
-            HGDIOBJ obuf = SelectObject(mem, hbuf);
-
-            HBRUSH bg = CreateSolidBrush(pal.bg);
-            FillRect(mem, &rc, bg);
-            DeleteObject(bg);
+            D2DCanvas cv;
+            if (!cv.begin(hdc, cw, ch)) {
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            cv.clear(pal.bg);
 
             std::string target, stage, sas, item, err;
             int64_t done_b = 0, total_b = 0;
@@ -195,91 +195,61 @@ LRESULT CALLBACK SendDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                               : std::chrono::duration<double>(std::chrono::steady_clock::now() - st->start_time).count();
             }
 
-            SetBkMode(mem, TRANSPARENT);
             int pad = scale_dpi(18, dpi);
+            float r6 = scale_dpi_f(6.0f, dpi);
 
-            // Title / Target
-            HGDIOBJ of = SelectObject(mem, st->font_bold);
-            SetTextColor(mem, pal.text_primary);
-            RECT rt{ pad, scale_dpi(14, dpi), cw - pad, scale_dpi(38, dpi) };
-            std::wstring wt = L"发送到: " + utf8_to_wide(target);
-            DrawTextW(mem, wt.c_str(), static_cast<int>(wt.size()), &rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            // Header icon + target
+            RECT ri{ pad, scale_dpi(16, dpi), pad + scale_dpi(22, dpi), scale_dpi(38, dpi) };
+            cv.draw_icon(fin ? (ok ? icons::CheckMark : icons::Cancel) : icons::Send,
+                         ri, scale_dpi_f(16.0f, dpi), fin ? (ok ? pal.success : pal.danger) : pal.accent);
+            RECT rt{ ri.right + scale_dpi(8, dpi), scale_dpi(14, dpi), cw - pad, scale_dpi(38, dpi) };
+            cv.draw_text(L"发送到: " + utf8_to_wide(target), rt, scale_dpi_f(13.5f, dpi), pal.text_primary, true);
 
-            // Stage text
-            SelectObject(mem, st->font_ui);
-            SetTextColor(mem, fin ? (ok ? pal.success : pal.danger) : pal.text_secondary);
-            RECT rs{ pad, scale_dpi(40, dpi), cw - pad, scale_dpi(62, dpi) };
-            std::wstring ws = utf8_to_wide(fin ? (ok ? "传输完成！" : ("传输失败: " + err)) : stage);
-            DrawTextW(mem, ws.c_str(), static_cast<int>(ws.size()), &rs, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            RECT rs{ pad, scale_dpi(40, dpi), cw - pad, scale_dpi(60, dpi) };
+            cv.draw_text(utf8_to_wide(fin ? (ok ? "传输完成！" : ("传输失败: " + err)) : stage),
+                         rs, scale_dpi_f(12.0f, dpi), fin ? (ok ? pal.success : pal.danger) : pal.text_secondary);
 
-            // SAS Verification Code Card
-            RECT card{ pad, scale_dpi(70, dpi), cw - pad, scale_dpi(142, dpi) };
-            HBRUSH cb = CreateSolidBrush(pal.surface);
-            HPEN cp = CreatePen(PS_SOLID, 1, sas.empty() ? pal.border : pal.accent);
-            HGDIOBJ ob2 = SelectObject(mem, cb);
-            HGDIOBJ op2 = SelectObject(mem, cp);
-            RoundRect(mem, card.left, card.top, card.right, card.bottom, scale_dpi(10, dpi), scale_dpi(10, dpi));
-            SelectObject(mem, ob2);
-            SelectObject(mem, op2);
-            DeleteObject(cb);
-            DeleteObject(cp);
+            // Fluent SAS Verification Card
+            RECT card{ pad, scale_dpi(68, dpi), cw - pad, scale_dpi(144, dpi) };
+            cv.fill_round_rect(card, r6, pal.surface, 1.0f, sas.empty() ? pal.border : pal.accent, 1.0f);
 
-            RECT clbl{ card.left + scale_dpi(12, dpi), card.top + scale_dpi(6, dpi),
-                       card.right - scale_dpi(12, dpi), card.top + scale_dpi(24, dpi) };
-            SetTextColor(mem, pal.text_secondary);
-            DrawTextW(mem, L"安全配对验证码 (请在接收端核对并点击接收)", -1, &clbl, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            RECT clbl{ card.left + scale_dpi(12, dpi), card.top + scale_dpi(8, dpi),
+                       card.right - scale_dpi(12, dpi), card.top + scale_dpi(26, dpi) };
+            cv.draw_text(L"安全配对验证码（请在接收端核对并点击接收）",
+                         clbl, scale_dpi_f(11.5f, dpi), pal.text_secondary, false, D2DCanvas::Align::Center);
 
-            SelectObject(mem, st->font_sas);
-            SetTextColor(mem, sas.empty() ? pal.text_secondary : pal.accent);
-            RECT csas{ card.left, card.top + scale_dpi(24, dpi), card.right, card.bottom - scale_dpi(6, dpi) };
-            std::wstring wsas = sas.empty() ? L"--- ---" : utf8_to_wide(sas);
-            DrawTextW(mem, wsas.c_str(), static_cast<int>(wsas.size()), &csas, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            RECT csas{ card.left, card.top + scale_dpi(26, dpi), card.right, card.bottom - scale_dpi(6, dpi) };
+            cv.draw_text(sas.empty() ? L"--- ---" : utf8_to_wide(sas),
+                         csas, scale_dpi_f(28.0f, dpi), sas.empty() ? pal.text_tertiary : pal.accent,
+                         true, D2DCanvas::Align::Center, true, true);
 
-            // Progress Bar
-            RECT pb{ pad, scale_dpi(156, dpi), cw - pad, scale_dpi(170, dpi) };
-            HBRUSH pbg = CreateSolidBrush(pal.border);
-            HPEN ppen = CreatePen(PS_NULL, 0, 0);
-            HGDIOBJ ob3 = SelectObject(mem, pbg);
-            HGDIOBJ op3 = SelectObject(mem, ppen);
-            RoundRect(mem, pb.left, pb.top, pb.right, pb.bottom, scale_dpi(7, dpi), scale_dpi(7, dpi));
+            // Windows 11 Fluent sleek 5px progress bar
+            RECT pb{ pad, scale_dpi(160, dpi), cw - pad, scale_dpi(166, dpi) };
+            float pr = scale_dpi_f(3.0f, dpi);
+            cv.fill_round_rect(pb, pr, pal.control_border);
             double frac = (total_b > 0) ? std::clamp(static_cast<double>(done_b) / total_b, 0.0, 1.0)
                                         : (fin && ok ? 1.0 : 0.0);
             int fill_w = static_cast<int>((pb.right - pb.left) * frac);
             if (fill_w > 2) {
-                HBRUSH pfg = CreateSolidBrush(fin && !ok ? pal.danger : (ok ? pal.success : pal.accent));
-                SelectObject(mem, pfg);
-                RoundRect(mem, pb.left, pb.top, pb.left + fill_w, pb.bottom, scale_dpi(7, dpi), scale_dpi(7, dpi));
-                DeleteObject(pfg);
+                COLORREF pcol = (fin && !ok) ? pal.danger : (ok ? pal.success : pal.accent);
+                cv.fill_round_rect({ pb.left, pb.top, pb.left + fill_w, pb.bottom }, pr, pcol);
             }
-            SelectObject(mem, ob3);
-            SelectObject(mem, op3);
-            DeleteObject(pbg);
-            DeleteObject(ppen);
 
-            // Progress stats + current file
-            SelectObject(mem, st->font_ui);
-            SetTextColor(mem, pal.text_secondary);
+            // Stats + current item
             char stat_buf[160];
             double speed = (elapsed > 0.05 && done_b > 0) ? (done_b / elapsed) : 0.0;
-            snprintf(stat_buf, sizeof(stat_buf), "%s / %s (%.1f%%)  •  %s/s",
+            snprintf(stat_buf, sizeof(stat_buf), "%s / %s (%.1f%%)  ·  %s/s",
                      format_bytes(done_b).c_str(), format_bytes(total_b).c_str(),
                      frac * 100.0, format_bytes(static_cast<int64_t>(speed)).c_str());
-            RECT rstat{ pad, scale_dpi(176, dpi), cw - pad, scale_dpi(196, dpi) };
-            std::wstring wstat = utf8_to_wide(stat_buf);
-            DrawTextW(mem, wstat.c_str(), static_cast<int>(wstat.size()), &rstat, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            RECT rstat{ pad, scale_dpi(174, dpi), cw - pad, scale_dpi(196, dpi) };
+            cv.draw_text(utf8_to_wide(stat_buf), rstat, scale_dpi_f(12.0f, dpi), pal.text_secondary);
 
             if (!item.empty()) {
                 RECT ritem{ pad, scale_dpi(198, dpi), scale_dpi(332, dpi), scale_dpi(220, dpi) };
-                std::wstring witem = L"当前: " + utf8_to_wide(item);
-                DrawTextW(mem, witem.c_str(), static_cast<int>(witem.size()), &ritem,
-                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+                cv.draw_text(L"当前: " + utf8_to_wide(item), ritem, scale_dpi_f(11.5f, dpi), pal.text_tertiary);
             }
 
-            SelectObject(mem, of);
-            BitBlt(hdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, obuf);
-            DeleteObject(hbuf);
-            DeleteDC(mem);
+            cv.end_and_blit();
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -417,12 +387,14 @@ LRESULT CALLBACK OfferDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 scale_dpi(246, dpi), scale_dpi(276, dpi), scale_dpi(100, dpi), scale_dpi(34, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
             SendMessageW(btn_ok, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_bold), TRUE);
+            SetWindowTheme(btn_ok, pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
 
             HWND btn_no = CreateWindowExW(0, L"BUTTON", L"拒绝",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale_dpi(354, dpi), scale_dpi(276, dpi), scale_dpi(94, dpi), scale_dpi(34, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDCANCEL), nullptr, nullptr);
             SendMessageW(btn_no, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(btn_no, pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
             return 0;
         }
         case WM_CTLCOLORSTATIC:
@@ -470,70 +442,60 @@ LRESULT CALLBACK OfferDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC hdc = BeginPaint(hwnd, &ps);
             RECT rc{};
             GetClientRect(hwnd, &rc);
+            int cw = rc.right - rc.left;
+            int ch = rc.bottom - rc.top;
             int dpi = get_window_dpi(hwnd);
             auto pal = get_current_palette();
 
-            HBRUSH bg = CreateSolidBrush(pal.bg);
-            FillRect(hdc, &rc, bg);
-            DeleteObject(bg);
+            D2DCanvas cv;
+            if (!cv.begin(hdc, cw, ch)) {
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            cv.clear(pal.bg);
 
             if (st && st->offer) {
                 const auto& o = *st->offer;
-                SetBkMode(hdc, TRANSPARENT);
                 int pad = scale_dpi(18, dpi);
+                float r6 = scale_dpi_f(6.0f, dpi);
 
-                HGDIOBJ of = SelectObject(hdc, st->font_bold);
-                SetTextColor(hdc, pal.text_primary);
+                RECT ri{ pad, scale_dpi(15, dpi), pad + scale_dpi(22, dpi), scale_dpi(37, dpi) };
+                cv.draw_icon(icons::Download, ri, scale_dpi_f(16.0f, dpi), pal.accent);
+
                 std::wstring hdr = L"收到来自「" + utf8_to_wide(o.sender_name) + L"」的" +
                                    (o.is_text ? L"文本传输请求" : L"文件传输请求");
-                RECT r1{ pad, scale_dpi(14, dpi), rc.right - pad, scale_dpi(38, dpi) };
-                DrawTextW(hdc, hdr.c_str(), static_cast<int>(hdr.size()), &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                RECT r1{ ri.right + scale_dpi(8, dpi), scale_dpi(14, dpi), cw - pad, scale_dpi(38, dpi) };
+                cv.draw_text(hdr, r1, scale_dpi_f(13.5f, dpi), pal.text_primary, true);
 
-                SelectObject(hdc, st->font_ui);
-                SetTextColor(hdc, pal.text_secondary);
                 std::wstring info = L"来源 IP: " + utf8_to_wide(o.remote_ip) +
-                                    L"   •   " + utf8_to_wide(o.is_text
+                                    L"   ·   " + utf8_to_wide(o.is_text
                                         ? ("长度 " + std::to_string(o.text_length) + " 字符")
                                         : ("共 " + std::to_string(o.entry_count) + " 项，总计 " + format_bytes(o.total_bytes)));
-                RECT r2{ pad, scale_dpi(40, dpi), rc.right - pad, scale_dpi(60, dpi) };
-                DrawTextW(hdc, info.c_str(), static_cast<int>(info.size()), &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                RECT r2{ pad, scale_dpi(40, dpi), cw - pad, scale_dpi(60, dpi) };
+                cv.draw_text(info, r2, scale_dpi_f(12.0f, dpi), pal.text_secondary);
 
-                std::wstring desc = L"内容: " + utf8_to_wide(o.title);
-                RECT r3{ pad, scale_dpi(62, dpi), rc.right - pad, scale_dpi(96, dpi) };
-                SetTextColor(hdc, pal.text_primary);
-                DrawTextW(hdc, desc.c_str(), static_cast<int>(desc.size()), &r3, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+                RECT r3{ pad, scale_dpi(62, dpi), cw - pad, scale_dpi(94, dpi) };
+                cv.draw_text(L"内容: " + utf8_to_wide(o.title), r3, scale_dpi_f(12.0f, dpi), pal.text_primary, false,
+                             D2DCanvas::Align::Left, false);
 
                 if (!o.is_text && !st->save_dir.empty()) {
-                    std::wstring sdir = L"保存目录: " + st->save_dir;
-                    RECT rdir{ pad, scale_dpi(98, dpi), rc.right - pad, scale_dpi(118, dpi) };
-                    SetTextColor(hdc, pal.text_secondary);
-                    DrawTextW(hdc, sdir.c_str(), static_cast<int>(sdir.size()), &rdir, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+                    RECT rdir{ pad, scale_dpi(96, dpi), cw - pad, scale_dpi(116, dpi) };
+                    cv.draw_text(L"保存目录: " + st->save_dir, rdir, scale_dpi_f(11.5f, dpi), pal.text_secondary);
                 }
 
-                // SAS Card
-                RECT card{ pad, scale_dpi(126, dpi), rc.right - pad, scale_dpi(224, dpi) };
-                HBRUSH cb = CreateSolidBrush(pal.surface);
-                HPEN cp = CreatePen(PS_SOLID, 2, pal.accent);
-                HGDIOBJ ob = SelectObject(hdc, cb);
-                HGDIOBJ op = SelectObject(hdc, cp);
-                RoundRect(hdc, card.left, card.top, card.right, card.bottom, scale_dpi(10, dpi), scale_dpi(10, dpi));
-                SelectObject(hdc, ob);
-                SelectObject(hdc, op);
-                DeleteObject(cb);
-                DeleteObject(cp);
+                // Fluent SAS Card
+                RECT card{ pad, scale_dpi(124, dpi), cw - pad, scale_dpi(224, dpi) };
+                cv.fill_round_rect(card, r6, pal.surface, 1.0f, pal.accent, 1.5f);
 
-                RECT cl{ card.left, card.top + scale_dpi(10, dpi), card.right, card.top + scale_dpi(32, dpi) };
-                SetTextColor(hdc, pal.text_secondary);
-                DrawTextW(hdc, L"请核对发送端屏幕上的 6 位配对验证码", -1, &cl, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                RECT cl{ card.left, card.top + scale_dpi(10, dpi), card.right, card.top + scale_dpi(30, dpi) };
+                cv.draw_text(L"请核对发送端屏幕上的 6 位配对验证码",
+                             cl, scale_dpi_f(11.5f, dpi), pal.text_secondary, false, D2DCanvas::Align::Center);
 
-                SelectObject(hdc, st->font_sas);
-                SetTextColor(hdc, pal.accent);
-                RECT cv{ card.left, card.top + scale_dpi(34, dpi), card.right, card.bottom - scale_dpi(10, dpi) };
-                std::wstring wsas = utf8_to_wide(o.verification_code);
-                DrawTextW(hdc, wsas.c_str(), static_cast<int>(wsas.size()), &cv, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-                SelectObject(hdc, of);
+                RECT cvr{ card.left, card.top + scale_dpi(34, dpi), card.right, card.bottom - scale_dpi(10, dpi) };
+                cv.draw_text(utf8_to_wide(o.verification_code), cvr, scale_dpi_f(30.0f, dpi), pal.accent,
+                             true, D2DCanvas::Align::Center, true, true);
             }
+            cv.end_and_blit();
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -570,23 +532,27 @@ LRESULT CALLBACK RecvQrDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->font_ui = create_ui_font(9, dpi);
             st->font_bold = create_ui_font(11, dpi, true);
 
+            const wchar_t* btn_theme = pal.dark ? L"DarkMode_Explorer" : L"Explorer";
             HWND b1 = CreateWindowExW(0, L"BUTTON", L"复制二维码文本",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale_dpi(20, dpi), scale_dpi(404, dpi), scale_dpi(124, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(501), nullptr, nullptr);
             SendMessageW(b1, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(b1, btn_theme, nullptr);
 
             HWND b2 = CreateWindowExW(0, L"BUTTON", L"打开保存目录",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale_dpi(154, dpi), scale_dpi(404, dpi), scale_dpi(114, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(502), nullptr, nullptr);
             SendMessageW(b2, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(b2, btn_theme, nullptr);
 
             HWND b3 = CreateWindowExW(0, L"BUTTON", L"关闭",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                 scale_dpi(282, dpi), scale_dpi(404, dpi), scale_dpi(84, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
             SendMessageW(b3, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(b3, btn_theme, nullptr);
             return 0;
         }
         case WM_COMMAND:
@@ -619,29 +585,29 @@ LRESULT CALLBACK RecvQrDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC hdc = BeginPaint(hwnd, &ps);
             RECT rc{};
             GetClientRect(hwnd, &rc);
+            int cw = rc.right - rc.left;
+            int ch = rc.bottom - rc.top;
             int dpi = get_window_dpi(hwnd);
             auto pal = get_current_palette();
 
-            HBRUSH bg = CreateSolidBrush(pal.bg);
-            FillRect(hdc, &rc, bg);
-            DeleteObject(bg);
+            D2DCanvas cv;
+            if (!cv.begin(hdc, cw, ch)) {
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            cv.clear(pal.bg);
 
             if (st) {
-                SetBkMode(hdc, TRANSPARENT);
-                HGDIOBJ of = SelectObject(hdc, st->font_bold);
-                SetTextColor(hdc, pal.text_primary);
-                std::wstring title = L"使用 MT 管理器扫码向本机发送文件";
-                RECT r1{ scale_dpi(16, dpi), scale_dpi(12, dpi), rc.right - scale_dpi(16, dpi), scale_dpi(36, dpi) };
-                DrawTextW(hdc, title.c_str(), static_cast<int>(title.size()), &r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                RECT r1{ scale_dpi(16, dpi), scale_dpi(12, dpi), cw - scale_dpi(16, dpi), scale_dpi(36, dpi) };
+                cv.draw_text(L"使用 MT 管理器扫码向本机发送文件", r1, scale_dpi_f(13.5f, dpi),
+                             pal.text_primary, true, D2DCanvas::Align::Center);
 
-                // Crisp white QR frame
+                // Crisp rounded white QR card with hairline border
                 int qr_box = scale_dpi(264, dpi);
-                int qx = (rc.right - qr_box) / 2;
+                int qx = (cw - qr_box) / 2;
                 int qy = scale_dpi(46, dpi);
                 RECT qr_card{ qx, qy, qx + qr_box, qy + qr_box };
-                HBRUSH wb = CreateSolidBrush(RGB(255, 255, 255));
-                FillRect(hdc, &qr_card, wb);
-                DeleteObject(wb);
+                cv.fill_round_rect(qr_card, scale_dpi_f(8.0f, dpi), RGB(255, 255, 255), 1.0f, pal.control_border, 1.0f);
 
                 if (st->qr.size > 0) {
                     int quiet = 4;
@@ -650,31 +616,27 @@ LRESULT CALLBACK RecvQrDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     int actual = cell * total_mod;
                     int ox = qx + (qr_box - actual) / 2 + quiet * cell;
                     int oy = qy + (qr_box - actual) / 2 + quiet * cell;
-                    HBRUSH blk = CreateSolidBrush(RGB(12, 12, 16));
                     for (int y = 0; y < st->qr.size; ++y) {
                         for (int x = 0; x < st->qr.size; ++x) {
                             if (st->qr.at(x, y)) {
-                                RECT m{ ox + x * cell, oy + y * cell, ox + (x + 1) * cell, oy + (y + 1) * cell };
-                                FillRect(hdc, &m, blk);
+                                cv.fill_rect({ ox + x * cell, oy + y * cell, ox + (x + 1) * cell, oy + (y + 1) * cell },
+                                             RGB(16, 16, 20));
                             }
                         }
                     }
-                    DeleteObject(blk);
                 }
 
-                SelectObject(hdc, st->font_ui);
-                SetTextColor(hdc, pal.text_secondary);
                 auto ips = get_preferred_lan_ipv4_addresses();
                 std::string ip_line = ips.empty() ? "127.0.0.1" : ips[0];
                 std::wstring info = L"设备名: " + utf8_to_wide(st->device_name) +
-                                    L"   端口: " + std::to_wstring(st->port) + L"\n" +
-                                    L"局域网地址: " + utf8_to_wide(ip_line) + L":" + std::to_wstring(st->port) + L"\n" +
+                                    L"   ·   地址: " + utf8_to_wide(ip_line) + L":" + std::to_wstring(st->port) + L"\n" +
                                     L"保存目录: " + st->save_dir;
-                RECT r2{ scale_dpi(20, dpi), qy + qr_box + scale_dpi(10, dpi),
-                         rc.right - scale_dpi(20, dpi), scale_dpi(396, dpi) };
-                DrawTextW(hdc, info.c_str(), static_cast<int>(info.size()), &r2, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
-                SelectObject(hdc, of);
+                RECT r2{ scale_dpi(20, dpi), qy + qr_box + scale_dpi(12, dpi),
+                         cw - scale_dpi(20, dpi), scale_dpi(394, dpi) };
+                cv.draw_text(info, r2, scale_dpi_f(11.5f, dpi), pal.text_secondary, false,
+                             D2DCanvas::Align::Center, false);
             }
+            cv.end_and_blit();
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -827,17 +789,20 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 hwnd, reinterpret_cast<HMENU>(IDC_SET_DIR_EDIT), nullptr, nullptr);
             SendMessageW(st->edit_dir, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
 
+            const wchar_t* ctrl_theme = pal.dark ? L"DarkMode_Explorer" : L"Explorer";
             HWND btn_browse = CreateWindowExW(0, L"BUTTON", L"更改目录...",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad + cw - scale_dpi(200, dpi), scale_dpi(37, dpi), scale_dpi(96, dpi), scale_dpi(30, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDC_SET_DIR_BROWSE), nullptr, nullptr);
             SendMessageW(btn_browse, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(btn_browse, ctrl_theme, nullptr);
 
             HWND btn_open = CreateWindowExW(0, L"BUTTON", L"打开目录",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad + cw - scale_dpi(96, dpi), scale_dpi(37, dpi), scale_dpi(96, dpi), scale_dpi(30, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDC_SET_DIR_OPEN), nullptr, nullptr);
             SendMessageW(btn_open, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(btn_open, ctrl_theme, nullptr);
 
             // Section 2: Toggles
             st->chk_auto_recv = CreateWindowExW(0, L"BUTTON",
@@ -903,28 +868,33 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 pad, btn_y, scale_dpi(124, dpi), btn_h,
                 hwnd, reinterpret_cast<HMENU>(IDC_SET_WL_ADD_PEER), nullptr, nullptr);
             SendMessageW(btn_add, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(btn_add, ctrl_theme, nullptr);
 
             st->btn_del = CreateWindowExW(0, L"BUTTON", L"删除选中",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad + scale_dpi(132, dpi), btn_y, scale_dpi(96, dpi), btn_h,
                 hwnd, reinterpret_cast<HMENU>(IDC_SET_WL_DELETE), nullptr, nullptr);
             SendMessageW(st->btn_del, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(st->btn_del, ctrl_theme, nullptr);
 
             st->btn_clear = CreateWindowExW(0, L"BUTTON", L"清空全部",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad + scale_dpi(236, dpi), btn_y, scale_dpi(96, dpi), btn_h,
                 hwnd, reinterpret_cast<HMENU>(IDC_SET_WL_CLEAR), nullptr, nullptr);
             SendMessageW(st->btn_clear, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SetWindowTheme(st->btn_clear, ctrl_theme, nullptr);
 
             HWND btn_ok = CreateWindowExW(0, L"BUTTON", L"完成",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                 pad + cw - scale_dpi(96, dpi), btn_y, scale_dpi(96, dpi), btn_h,
                 hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
             SendMessageW(btn_ok, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_bold), TRUE);
+            SetWindowTheme(btn_ok, ctrl_theme, nullptr);
 
             reload_settings_whitelist_view(st);
             return 0;
         }
+        case WM_CTLCOLOREDIT:
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN: {
             if (st) {
@@ -1061,29 +1031,36 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC hdc = BeginPaint(hwnd, &ps);
             RECT rc{};
             GetClientRect(hwnd, &rc);
+            int cw = rc.right - rc.left;
+            int ch = rc.bottom - rc.top;
             int dpi = get_window_dpi(hwnd);
             auto pal = get_current_palette();
 
-            HBRUSH bg = CreateSolidBrush(pal.bg);
-            FillRect(hdc, &rc, bg);
-            DeleteObject(bg);
+            D2DCanvas cv;
+            if (!cv.begin(hdc, cw, ch)) {
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+            cv.clear(pal.bg);
 
             if (st) {
-                SetBkMode(hdc, TRANSPARENT);
                 int pad = scale_dpi(18, dpi);
-                HGDIOBJ of = SelectObject(hdc, st->font_bold);
-                SetTextColor(hdc, pal.text_primary);
+                RECT ri1{ pad, scale_dpi(12, dpi), pad + scale_dpi(18, dpi), scale_dpi(34, dpi) };
+                cv.draw_icon(icons::FolderOpen, ri1, scale_dpi_f(14.0f, dpi), pal.accent);
+                RECT r1{ ri1.right + scale_dpi(6, dpi), scale_dpi(12, dpi), cw - pad, scale_dpi(34, dpi) };
+                cv.draw_text(L"接收文件保存目录", r1, scale_dpi_f(13.0f, dpi), pal.text_primary, true);
 
-                RECT r1{ pad, scale_dpi(12, dpi), rc.right - pad, scale_dpi(34, dpi) };
-                DrawTextW(hdc, L"接收文件保存目录", -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                cv.draw_line((float)pad, (float)scale_dpi(74, dpi), (float)(cw - pad), (float)scale_dpi(74, dpi), pal.border, 1.0f);
+                cv.draw_line((float)pad, (float)scale_dpi(168, dpi), (float)(cw - pad), (float)scale_dpi(168, dpi), pal.border, 1.0f);
 
-                RECT r2{ pad, scale_dpi(176, dpi), rc.right - pad, scale_dpi(200, dpi) };
+                RECT ri2{ pad, scale_dpi(176, dpi), pad + scale_dpi(18, dpi), scale_dpi(198, dpi) };
+                cv.draw_icon(icons::Shield, ri2, scale_dpi_f(14.0f, dpi), pal.success);
+                RECT r2{ ri2.right + scale_dpi(6, dpi), scale_dpi(176, dpi), cw - pad, scale_dpi(198, dpi) };
                 std::wstring wl_hdr = L"永久接收白名单（" + std::to_wstring(st->whitelist.size()) +
-                                      L" 台设备 — 自动接收，免弹窗确认）";
-                DrawTextW(hdc, wl_hdr.c_str(), static_cast<int>(wl_hdr.size()), &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-                SelectObject(hdc, of);
+                                      L" 台设备 · 自动接收，免弹窗确认）";
+                cv.draw_text(wl_hdr, r2, scale_dpi_f(13.0f, dpi), pal.text_primary, true);
             }
+            cv.end_and_blit();
             EndPaint(hwnd, &ps);
             return 0;
         }

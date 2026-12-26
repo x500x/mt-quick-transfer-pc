@@ -42,11 +42,15 @@ private:
     friend class DropTargetImpl;
 
     struct ButtonRect {
-        int          id = 0;
-        RECT         rect{};
-        std::wstring label;
-        bool         accent = false;
-        bool         active = false;
+        int            id = 0;
+        RECT           rect{};
+        const wchar_t* icon = nullptr;
+        std::wstring   label;
+        bool           accent = false;
+        bool           active = false;
+        bool           dropdown = false;
+        bool           dot = false;
+        bool           sep_after = false;
     };
 
     struct PeerCardRect {
@@ -136,8 +140,12 @@ private:
 
     // Cached layout hit-test boxes
     std::vector<ButtonRect>                toolbar_btns_;
+    std::vector<ButtonRect>                addr_btns_;
     std::vector<ButtonRect>                queue_btns_;
+    RECT                                   cmd_bar_rect_{};
+    RECT                                   addr_bar_rect_{};
     RECT                                   drop_zone_rect_{};
+    RECT                                   col_hdr_rect_{};
     RECT                                   peers_area_rect_{};
     std::vector<PeerCardRect>              peer_cards_;
 };

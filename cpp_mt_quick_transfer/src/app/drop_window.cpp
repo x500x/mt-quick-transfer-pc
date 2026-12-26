@@ -134,6 +134,7 @@ bool FloatingDropWindow::create(HWND owner) {
     int x = wa.right - w - scale_dpi(24, dpi);
     int y = wa.bottom - h - scale_dpi(24, dpi);
 
+    if (!mt_icon_) mt_icon_ = create_app_icon(18);
     hwnd_ = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES,
         L"MTQT_FloatingDropWindow",
@@ -165,6 +166,10 @@ void FloatingDropWindow::destroy() {
         DestroyWindow(hwnd_);
     }
     hwnd_ = nullptr;
+    if (mt_icon_) {
+        DestroyIcon(mt_icon_);
+        mt_icon_ = nullptr;
+    }
 }
 
 void FloatingDropWindow::show(bool visible) {
@@ -317,111 +322,79 @@ void FloatingDropWindow::paint() {
     int dpi = get_window_dpi(hwnd_);
     auto pal = get_current_palette();
 
-    HDC mem = CreateCompatibleDC(hdc);
-    HBITMAP hbuf = CreateCompatibleBitmap(hdc, cw, ch);
-    HGDIOBJ obuf = SelectObject(mem, hbuf);
+    D2DCanvas cv;
+    if (!cv.begin(hdc, cw, ch)) {
+        EndPaint(hwnd_, &ps);
+        return;
+    }
 
-    // Outer card surface
-    HBRUSH bg = CreateSolidBrush(pal.bg);
-    FillRect(mem, &rc, bg);
-    DeleteObject(bg);
+    float r4 = scale_dpi_f(4.0f, dpi);
+    float r6 = scale_dpi_f(6.0f, dpi);
 
-    HPEN border_pen = CreatePen(PS_SOLID, drag_active_ ? 2 : 1, drag_active_ ? pal.accent : pal.border);
-    HGDIOBJ op0 = SelectObject(mem, border_pen);
-    HGDIOBJ ob0 = SelectObject(mem, GetStockObject(NULL_BRUSH));
-    Rectangle(mem, 0, 0, cw, ch);
-    SelectObject(mem, ob0);
-    SelectObject(mem, op0);
-    DeleteObject(border_pen);
+    // Outer Windows 11 Explorer card surface
+    cv.clear(pal.command_bar);
+    cv.fill_round_rect_f(D2D1::RectF(0.0f, 0.0f, (float)cw, (float)ch), 0.0f,
+                         CLR_INVALID, 0.0f, drag_active_ ? pal.accent : pal.control_border,
+                         drag_active_ ? 2.0f : 1.0f);
 
-    SetBkMode(mem, TRANSPARENT);
-    HFONT f_title = create_ui_font(9, dpi, true);
-    HFONT f_body  = create_ui_font(10, dpi, true);
-    HFONT f_small = create_ui_font(8, dpi, false);
+    // Header bar with MT icon, live count, OpenMain & Close icons
+    int pad = scale_dpi(12, dpi);
+    int isz = scale_dpi(18, dpi);
+    if (mt_icon_) {
+        cv.draw_hicon(mt_icon_, pad, scale_dpi(10, dpi), isz);
+    }
 
-    // Title bar
-    HGDIOBJ of = SelectObject(mem, f_title);
-    SetTextColor(mem, pal.text_primary);
-    RECT r_hdr{ scale_dpi(12, dpi), scale_dpi(6, dpi), cw - scale_dpi(72, dpi), scale_dpi(30, dpi) };
-    std::wstring hdr = L"MT 悬浮快传  •  在线 " + std::to_wstring(online_count_);
-    DrawTextW(mem, hdr.c_str(), static_cast<int>(hdr.size()), &r_hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT r_hdr{ pad + isz + scale_dpi(8, dpi), scale_dpi(6, dpi), cw - scale_dpi(72, dpi), scale_dpi(32, dpi) };
+    std::wstring hdr = L"MT 快传 · 在线 " + std::to_wstring(online_count_);
+    cv.draw_text(hdr, r_hdr, scale_dpi_f(12.5f, dpi), pal.text_primary, true);
 
-    // Header mini buttons (Main window & Hide)
     RECT r_main{ cw - scale_dpi(66, dpi), scale_dpi(6, dpi), cw - scale_dpi(38, dpi), scale_dpi(30, dpi) };
     RECT r_close{ cw - scale_dpi(34, dpi), scale_dpi(6, dpi), cw - scale_dpi(8, dpi), scale_dpi(30, dpi) };
-    if (hover_main_) {
-        HBRUSH hb = CreateSolidBrush(pal.surface_hover);
-        FillRect(mem, &r_main, hb);
-        DeleteObject(hb);
-    }
-    SetTextColor(mem, pal.text_secondary);
-    DrawTextW(mem, L"↗", -1, &r_main, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    if (hover_close_) {
-        HBRUSH hb = CreateSolidBrush(pal.danger);
-        FillRect(mem, &r_close, hb);
-        DeleteObject(hb);
-        SetTextColor(mem, RGB(255, 255, 255));
-    } else {
-        SetTextColor(mem, pal.text_secondary);
-    }
-    DrawTextW(mem, L"×", -1, &r_close, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (hover_main_) cv.fill_round_rect(r_main, r4, pal.surface_hover);
+    cv.draw_icon(icons::OpenNewWin, r_main, scale_dpi_f(12.0f, dpi), hover_main_ ? pal.accent : pal.text_secondary);
 
-    // Central Drop Zone
-    RECT dz{ scale_dpi(12, dpi), scale_dpi(36, dpi), cw - scale_dpi(12, dpi), ch - scale_dpi(46, dpi) };
-    HBRUSH dzb = CreateSolidBrush(drag_active_ ? pal.drop_active : pal.drop_bg);
-    HPEN dzp = CreatePen(drag_active_ ? PS_SOLID : PS_DASH, drag_active_ ? 2 : 1,
-                         drag_active_ ? pal.accent : pal.border_accent);
-    HGDIOBJ ob1 = SelectObject(mem, dzb);
-    HGDIOBJ op1 = SelectObject(mem, dzp);
-    RoundRect(mem, dz.left, dz.top, dz.right, dz.bottom, scale_dpi(12, dpi), scale_dpi(12, dpi));
-    SelectObject(mem, ob1);
-    SelectObject(mem, op1);
-    DeleteObject(dzb);
-    DeleteObject(dzp);
+    if (hover_close_) cv.fill_round_rect(r_close, r4, pal.danger);
+    cv.draw_icon(icons::Cancel, r_close, scale_dpi_f(11.0f, dpi), hover_close_ ? RGB(255, 255, 255) : pal.text_secondary);
 
-    SelectObject(mem, f_body);
-    SetTextColor(mem, drag_active_ ? pal.accent : pal.text_primary);
-    RECT r_dz1{ dz.left + 8, dz.top + scale_dpi(22, dpi), dz.right - 8, dz.top + scale_dpi(54, dpi) };
-    DrawTextW(mem, drag_active_ ? L"松开鼠标，立即快传！" : L"拖入文件 / 文件夹即刻发送",
-              -1, &r_dz1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    cv.draw_line(0, (float)scale_dpi(36, dpi), (float)cw, (float)scale_dpi(36, dpi), pal.border, 1.0f);
 
-    SelectObject(mem, f_small);
-    SetTextColor(mem, pal.text_secondary);
-    RECT r_dz2{ dz.left + 8, dz.top + scale_dpi(56, dpi), dz.right - 8, dz.bottom - scale_dpi(10, dpi) };
-    DrawTextW(mem, L"支持多文件与多级目录  •  右键切换设备",
-              -1, &r_dz2, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    // Central Explorer Drop Canvas
+    RECT dz{ pad, scale_dpi(44, dpi), cw - pad, ch - scale_dpi(46, dpi) };
+    cv.fill_round_rect(dz, r6,
+                       drag_active_ ? pal.drop_active : pal.canvas, 1.0f,
+                       drag_active_ ? pal.accent : pal.control_border,
+                       drag_active_ ? 2.0f : 1.0f, !drag_active_);
 
-    // Bottom target pill
-    RECT r_target{ scale_dpi(12, dpi), ch - scale_dpi(38, dpi), cw - scale_dpi(12, dpi), ch - scale_dpi(10, dpi) };
-    HBRUSH tb = CreateSolidBrush(hover_target_ ? pal.surface_selected : pal.surface);
-    HPEN tp = CreatePen(PS_SOLID, 1, pinned_target_ ? pal.accent : pal.border);
-    HGDIOBJ ob2 = SelectObject(mem, tb);
-    HGDIOBJ op2 = SelectObject(mem, tp);
-    RoundRect(mem, r_target.left, r_target.top, r_target.right, r_target.bottom, scale_dpi(8, dpi), scale_dpi(8, dpi));
-    SelectObject(mem, ob2);
-    SelectObject(mem, op2);
-    DeleteObject(tb);
-    DeleteObject(tp);
+    RECT r_ico{ dz.left, dz.top + scale_dpi(12, dpi), dz.right, dz.top + scale_dpi(42, dpi) };
+    cv.draw_icon(icons::Upload, r_ico, scale_dpi_f(22.0f, dpi), pal.accent);
 
-    SelectObject(mem, f_small);
-    SetTextColor(mem, pinned_target_ ? pal.accent : pal.text_secondary);
-    std::wstring wt = (pinned_target_ ? L"📌 目标: " : L"🎯 ") + utf8_to_wide(target_label_) + L"  ▾";
-    RECT r_tt = r_target;
-    r_tt.left += scale_dpi(10, dpi);
-    r_tt.right -= scale_dpi(10, dpi);
-    DrawTextW(mem, wt.c_str(), static_cast<int>(wt.size()), &r_tt,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    RECT r_dz1{ dz.left + 8, dz.top + scale_dpi(44, dpi), dz.right - 8, dz.top + scale_dpi(66, dpi) };
+    cv.draw_text(drag_active_ ? L"松开鼠标，立即发送" : L"拖入文件或文件夹即刻快传",
+                 r_dz1, scale_dpi_f(12.5f, dpi), drag_active_ ? pal.accent : pal.text_primary, true, D2DCanvas::Align::Center);
 
-    SelectObject(mem, of);
-    DeleteObject(f_title);
-    DeleteObject(f_body);
-    DeleteObject(f_small);
+    RECT r_dz2{ dz.left + 8, dz.top + scale_dpi(68, dpi), dz.right - 8, dz.bottom - scale_dpi(8, dpi) };
+    cv.draw_text(L"支持多选与文件夹 · 右键切换设备",
+                 r_dz2, scale_dpi_f(11.0f, dpi), pal.text_tertiary, false, D2DCanvas::Align::Center);
 
-    BitBlt(hdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, obuf);
-    DeleteObject(hbuf);
-    DeleteDC(mem);
+    // Bottom Explorer Dropdown Selector Pill
+    RECT r_target{ pad, ch - scale_dpi(38, dpi), cw - pad, ch - scale_dpi(10, dpi) };
+    cv.fill_round_rect(r_target, r4,
+                       hover_target_ ? pal.surface_hover : pal.surface, 1.0f,
+                       pinned_target_ ? pal.accent : pal.control_border, 1.0f);
+
+    RECT r_ti{ r_target.left + scale_dpi(8, dpi), r_target.top, r_target.left + scale_dpi(24, dpi), r_target.bottom };
+    cv.draw_icon(pinned_target_ ? icons::Pin : icons::Share, r_ti, scale_dpi_f(11.5f, dpi),
+                 pinned_target_ ? pal.accent : pal.text_secondary);
+
+    RECT r_tc{ r_target.right - scale_dpi(22, dpi), r_target.top, r_target.right - scale_dpi(6, dpi), r_target.bottom };
+    cv.draw_icon(icons::ChevronDown, r_tc, scale_dpi_f(9.0f, dpi), pal.text_secondary);
+
+    RECT r_tt{ r_ti.right + scale_dpi(4, dpi), r_target.top, r_tc.left - scale_dpi(4, dpi), r_target.bottom };
+    std::wstring wt = (pinned_target_ ? L"默认: " : L"") + utf8_to_wide(target_label_);
+    cv.draw_text(wt, r_tt, scale_dpi_f(11.5f, dpi), pinned_target_ ? pal.accent : pal.text_secondary, pinned_target_);
+
+    cv.end_and_blit();
     EndPaint(hwnd_, &ps);
 }
 
