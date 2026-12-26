@@ -1,0 +1,32 @@
+#include <windows.h>
+#include "resource.h"
+
+IDI_APPICON ICON "mt_icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "MT Quick Transfer Interop"
+            VALUE "FileDescription", "MT 文件快传 (Windows 资源管理器集成版)"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "MTQuickTransfer"
+            VALUE "OriginalFilename", "MTQuickTransfer.exe"
+            VALUE "ProductName", "MT 文件快传"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END

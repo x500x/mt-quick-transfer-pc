@@ -1,0 +1,28 @@
+# Original APK & local registry backups
+*.apk
+context_menu_backup_*.reg
+
+# Build outputs & compiler artifacts
+cpp_mt_quick_transfer/build/
+build/
+out/
+.vs/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.res
+*.old_*
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local runtime state / certs / caches
+*.p12
+*.cer
+peers_cache.tsv

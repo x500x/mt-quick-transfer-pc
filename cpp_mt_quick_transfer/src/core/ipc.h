@@ -1,0 +1,78 @@
+#pragma once
+
+#include "core/protocol.h"
+
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace mtqt {
+
+constexpr const wchar_t* IPC_PIPE_NAME = L"\\\\.\\pipe\\MTQuickTransfer_IPC_v1";
+constexpr const wchar_t* SHELLEXT_CLSID_STR = L"{8F5C4E2A-9B31-4D7E-A6C2-3E1F9B40D521}";
+constexpr const wchar_t* REG_APP_SUBKEY = L"Software\\MTQuickTransfer";
+
+struct IpcSendRequest {
+    std::string               target_spec; // empty, fingerprint, "ip:port", or "ip:port|fp"
+    std::string               mode;        // "direct", "dialog", "qr", "pair"
+    std::vector<std::wstring> paths;
+};
+
+// Persistent peer cache in %LOCALAPPDATA%\MTQuickTransfer\peers_cache.tsv
+std::wstring              get_app_data_dir();
+std::wstring              get_peers_cache_path();
+bool                      save_peers_cache(const std::vector<PeerEndpoint>& peers);
+std::vector<PeerEndpoint> load_peers_cache(int max_age_seconds = 300);
+
+// Path list temp file helpers (UTF-8, one path per line)
+std::wstring              write_temp_path_list(const std::vector<std::wstring>& paths);
+std::vector<std::wstring> read_path_list_file(const std::wstring& file_path, bool delete_after = false);
+
+// Named Pipe IPC server (runs inside main GUI / tray process)
+class IpcServer {
+public:
+    using GetPeersCallback  = std::function<std::vector<PeerEndpoint>()>;
+    using SendFilesCallback = std::function<void(const IpcSendRequest&)>;
+    using ActionCallback    = std::function<void()>;
+
+    IpcServer() = default;
+    ~IpcServer();
+
+    void set_on_get_peers(GetPeersCallback cb) { on_get_peers_ = std::move(cb); }
+    void set_on_send_files(SendFilesCallback cb) { on_send_files_ = std::move(cb); }
+    void set_on_show_main(ActionCallback cb) { on_show_main_ = std::move(cb); }
+    void set_on_show_drop(ActionCallback cb) { on_show_drop_ = std::move(cb); }
+    void set_on_rescan(ActionCallback cb) { on_rescan_ = std::move(cb); }
+
+    bool start();
+    void stop();
+
+private:
+    void loop();
+    void handle_client(void* pipe_handle);
+
+    std::atomic<bool> stop_{ false };
+    std::thread       thread_;
+    GetPeersCallback  on_get_peers_;
+    SendFilesCallback on_send_files_;
+    ActionCallback    on_show_main_;
+    ActionCallback    on_show_drop_;
+    ActionCallback    on_rescan_;
+};
+
+// Named Pipe IPC clients
+bool ipc_query_peers(std::vector<PeerEndpoint>& out_peers, int timeout_ms = 50);
+bool ipc_send_files(const std::string& target_spec, const std::string& mode,
+                    const std::wstring& list_file_path, int timeout_ms = 300);
+bool ipc_send_command(const std::string& cmd, int timeout_ms = 200);
+
+// Explorer Context Menu Shell Extension per-user HKCU registration (no admin required)
+bool is_shell_extension_registered();
+bool register_shell_extension(const std::wstring& dll_path, const std::wstring& exe_path, std::string* err = nullptr);
+bool unregister_shell_extension(std::string* err = nullptr);
+std::wstring get_executable_dir();
+
+} // namespace mtqt
