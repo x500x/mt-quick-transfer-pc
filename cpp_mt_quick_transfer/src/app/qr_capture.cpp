@@ -154,7 +154,7 @@ LRESULT CALLBACK SnipWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int dpi = get_window_dpi(hwnd);
                 HFONT hf = create_ui_font(11, dpi, true);
                 HGDIOBJ of = SelectObject(buf_dc, hf);
-                std::wstring hint = L"  拖动框选屏幕上的 MT 快传二维码  |  单击直接扫描全屏  |  右键或 ESC 取消  ";
+                std::wstring hint = L"  拖动框选二维码  |  单击扫描全屏  |  右键或 ESC 取消  ";
                 SIZE tsz{};
                 GetTextExtentPoint32W(buf_dc, hint.c_str(), static_cast<int>(hint.size()), &tsz);
                 int px = (GetSystemMetrics(SM_CXSCREEN) - tsz.cx) / 2 - st->vx;
@@ -246,7 +246,7 @@ void webcam_worker(WebcamState* st) {
     if (FAILED(hr) || count == 0) {
         {
             std::lock_guard<std::mutex> lk(st->frame_mtx);
-            st->status_msg = "未检测到可用摄像头 (可改用「框选屏幕扫码」或「图片扫码」)";
+            st->status_msg = "未检测到可用摄像头";
         }
         PostMessageW(st->hwnd, WM_WEBCAM_FRAME, 0, 0);
     } else {
@@ -270,7 +270,7 @@ void webcam_worker(WebcamState* st) {
         }
         if (FAILED(hr) || !reader) {
             std::lock_guard<std::mutex> lk(st->frame_mtx);
-            st->status_msg = "摄像头打开失败，可能被其他应用占用";
+            st->status_msg = "摄像头打开失败";
             PostMessageW(st->hwnd, WM_WEBCAM_FRAME, 0, 0);
         } else {
             IMFMediaType* cur_mt = nullptr;
@@ -290,7 +290,7 @@ void webcam_worker(WebcamState* st) {
 
             {
                 std::lock_guard<std::mutex> lk(st->frame_mtx);
-                st->status_msg = "请将 MT 管理器二维码对准摄像头 (自动识别)";
+                st->status_msg = "请将二维码对准摄像头";
             }
 
             auto last_decode = std::chrono::steady_clock::now() - std::chrono::milliseconds(500);
@@ -335,7 +335,7 @@ void webcam_worker(WebcamState* st) {
                                     st->qr_text = qr.text;
                                     memcpy(st->corners, qr.corners, sizeof(qr.corners));
                                     st->has_corners = true;
-                                    st->status_msg = "识别成功！";
+                                    st->status_msg = "识别成功";
                                     st->found = true;
                                 }
                             }
@@ -536,7 +536,7 @@ LRESULT CALLBACK QrTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const wchar_t* ctrl_theme = pal.dark ? L"DarkMode_Explorer" : L"Explorer";
 
             HWND lbl = CreateWindowExW(0, L"STATIC",
-                L"请粘贴 MT 管理器 / Python 接收端二维码文本 (以 mtquick:1 开头):",
+                L"粘贴二维码文本 (mtquick:1 开头):",
                 WS_CHILD | WS_VISIBLE,
                 scale_dpi(16, dpi), scale_dpi(14, dpi), scale_dpi(428, dpi), scale_dpi(22, dpi),
                 hwnd, nullptr, nullptr, nullptr);
@@ -548,7 +548,7 @@ LRESULT CALLBACK QrTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 hwnd, reinterpret_cast<HMENU>(101), nullptr, nullptr);
             SendMessageW(st->edit, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
 
-            HWND btn_ok = CreateWindowExW(0, L"BUTTON", L"解析并连接",
+            HWND btn_ok = CreateWindowExW(0, L"BUTTON", L"确定",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                 scale_dpi(256, dpi), scale_dpi(166, dpi), scale_dpi(96, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
@@ -643,8 +643,7 @@ void update_pair_match_hint(PairDlgState* st) {
     std::string raw = wide_to_utf8(get_window_text_w(st->edit_code));
     std::string digits = normalize_pairing_code_digits(raw);
     if (digits.empty()) {
-        std::wstring msg = L"当前局域网在线设备: " + std::to_wstring(st->peers.size()) +
-                           L" 台 (输入 6 位配对码将自动匹配，或直接填写下方 IP:端口)";
+        std::wstring msg = L"当前在线设备: " + std::to_wstring(st->peers.size()) + L" 台";
         SetWindowTextW(st->lbl_match, msg.c_str());
         return;
     }
@@ -654,13 +653,13 @@ void update_pair_match_hint(PairDlgState* st) {
             pcode = compute_verification_code(st->identity->fingerprint(), p.fingerprint);
         }
         if (normalize_pairing_code_digits(pcode) == digits) {
-            std::wstring msg = L"✔ 已匹配在线设备: " + utf8_to_wide(p.name) +
+            std::wstring msg = L"已匹配: " + utf8_to_wide(p.name) +
                                L" (" + utf8_to_wide(p.host) + L":" + std::to_wstring(p.port) + L")";
             SetWindowTextW(st->lbl_match, msg.c_str());
             return;
         }
     }
-    SetWindowTextW(st->lbl_match, L"暂未在缓存设备中匹配到此配对码 (可点击「立即扫描」或填写下方 IP:端口)");
+    SetWindowTextW(st->lbl_match, L"未在列表中找到该配对码，可点击「扫描」或输入 IP:端口");
 }
 
 LRESULT CALLBACK PairDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -687,14 +686,14 @@ LRESULT CALLBACK PairDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return ctl;
             };
 
-            mk_label(L"方式一：输入 6 位局域网配对码 (例如 123 456)", 16, 14, 430, 22, true);
+            mk_label(L"6 位配对码 (例如 123 456)", 16, 14, 430, 22, true);
             st->edit_code = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                 scale_dpi(16, dpi), scale_dpi(40, dpi), scale_dpi(310, dpi), scale_dpi(30, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAIR_CODE)), nullptr, nullptr);
             SendMessageW(st->edit_code, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_bold), TRUE);
 
-            HWND btn_scan = CreateWindowExW(0, L"BUTTON", L"立即扫描",
+            HWND btn_scan = CreateWindowExW(0, L"BUTTON", L"扫描",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale_dpi(336, dpi), scale_dpi(40, dpi), scale_dpi(108, dpi), scale_dpi(30, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAIR_RESCAN)), nullptr, nullptr);
@@ -703,21 +702,21 @@ LRESULT CALLBACK PairDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             st->lbl_match = mk_label(L"", 16, 76, 430, 36);
 
-            mk_label(L"方式二：直接输入接收端 IP:端口 (例如 192.168.1.88:45678)", 16, 122, 430, 22, true);
+            mk_label(L"或直接输入 IP:端口 (例如 192.168.1.88:45678)", 16, 122, 430, 22, true);
             st->edit_ip = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                 scale_dpi(16, dpi), scale_dpi(148, dpi), scale_dpi(428, dpi), scale_dpi(28, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAIR_IP)), nullptr, nullptr);
             SendMessageW(st->edit_ip, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
 
-            mk_label(L"可选：接收端 64 位 SHA-256 证书指纹 (留空则自动探测)", 16, 186, 430, 20);
+            mk_label(L"证书指纹 (可选，64 位 SHA-256，留空自动获取)", 16, 186, 430, 20);
             st->edit_fp = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                 scale_dpi(16, dpi), scale_dpi(210, dpi), scale_dpi(428, dpi), scale_dpi(26, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_PAIR_FP)), nullptr, nullptr);
             SendMessageW(st->edit_fp, WM_SETFONT, reinterpret_cast<WPARAM>(st->font), TRUE);
 
-            HWND btn_ok = CreateWindowExW(0, L"BUTTON", L"连接并发送",
+            HWND btn_ok = CreateWindowExW(0, L"BUTTON", L"连接",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                 scale_dpi(246, dpi), scale_dpi(252, dpi), scale_dpi(104, dpi), scale_dpi(34, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
@@ -761,7 +760,7 @@ LRESULT CALLBACK PairDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (id == IDC_PAIR_RESCAN && st) {
-                SetWindowTextW(st->lbl_match, L"正在扫描局域网中的 MT 管理器 / Python 接收端...");
+                SetWindowTextW(st->lbl_match, L"正在扫描局域网设备...");
                 UpdateWindow(hwnd);
                 st->peers = scan_lan_peers(st->identity, 1600, {}, true, true);
                 update_pair_match_hint(st);
@@ -797,7 +796,7 @@ LRESULT CALLBACK PairDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         return false;
                     };
                     if (!find_match(st->peers)) {
-                        SetWindowTextW(st->lbl_match, L"正在实时扫描局域网以匹配配对码...");
+                        SetWindowTextW(st->lbl_match, L"正在扫描匹配配对码...");
                         UpdateWindow(hwnd);
                         st->peers = scan_lan_peers(st->identity, 1800, {}, true, true);
                         find_match(st->peers);
@@ -913,7 +912,7 @@ LRESULT CALLBACK SendTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->edit_brush = CreateSolidBrush(pal.surface);
             const wchar_t* ctrl_theme = pal.dark ? L"DarkMode_Explorer" : L"Explorer";
 
-            HWND lbl = CreateWindowExW(0, L"STATIC", L"输入或粘贴要发送到接收端的文本 (支持自动读取剪贴板):",
+            HWND lbl = CreateWindowExW(0, L"STATIC", L"输入或粘贴要发送的文本:",
                 WS_CHILD | WS_VISIBLE,
                 scale_dpi(16, dpi), scale_dpi(12, dpi), scale_dpi(440, dpi), scale_dpi(22, dpi),
                 hwnd, nullptr, nullptr, nullptr);
@@ -938,7 +937,7 @@ LRESULT CALLBACK SendTextDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 CloseClipboard();
             }
 
-            HWND btn_ok = CreateWindowExW(0, L"BUTTON", L"发送文本",
+            HWND btn_ok = CreateWindowExW(0, L"BUTTON", L"发送",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                 scale_dpi(276, dpi), scale_dpi(212, dpi), scale_dpi(96, dpi), scale_dpi(32, dpi),
                 hwnd, reinterpret_cast<HMENU>(IDOK), nullptr, nullptr);
@@ -1299,7 +1298,7 @@ bool prompt_send_text_dialog(HWND owner, std::string& out_utf8_text, std::string
     int dpi = get_window_dpi(owner);
     HWND hwnd = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
-        L"MTQT_SendTextDlg", L"发送文本 (MTT2)",
+        L"MTQT_SendTextDlg", L"发送文本",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         CW_USEDEFAULT, CW_USEDEFAULT, scale_dpi(496, dpi), scale_dpi(294, dpi),
         owner, nullptr, GetModuleHandleW(nullptr), &st);

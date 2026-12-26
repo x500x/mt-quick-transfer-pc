@@ -325,9 +325,7 @@ HBITMAP create_menu_icon_bitmap() {
 }
 
 std::wstring format_peer_menu_label(const CachedPeer& p) {
-    std::wstring icon = (p.device_type == "phone") ? L"📱 " :
-                        (p.device_type == "tablet") ? L"📲 " : L"💻 ";
-    std::wstring label = icon + utf8_to_wide(p.name) + L"  [" + utf8_to_wide(p.host) + L"]";
+    std::wstring label = utf8_to_wide(p.name) + L"  [" + utf8_to_wide(p.host) + L"]";
     if (!p.pairing_code.empty()) {
         label += L"  (" + utf8_to_wide(p.pairing_code) + L")";
     }
@@ -586,12 +584,12 @@ public:
             InsertMenuW(sub, static_cast<UINT>(-1), MF_BYPOSITION | MF_STRING, cur_id++, label.c_str());
         };
 
-        add_action(L"⚡ 打开实时快传浮窗 (动态发现)...", "", "flyout");
+        add_action(L"打开快传浮窗...", "", "flyout");
         InsertMenuW(sub, static_cast<UINT>(-1), MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
 
         if (peers_.empty()) {
             InsertMenuW(sub, static_cast<UINT>(-1), MF_BYPOSITION | MF_STRING | MF_GRAYED,
-                        cur_id++, L"(正在实时扫描 — 可点击上方浮窗查看)");
+                        cur_id++, L"(暂无在线设备)");
         } else {
             for (const auto& p : peers_) {
                 std::string spec = p.host + ":" + std::to_string(p.port) + "|" + p.fingerprint;
@@ -600,9 +598,9 @@ public:
         }
 
         InsertMenuW(sub, static_cast<UINT>(-1), MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
-        add_action(L"📷 扫码发送...", "", "qr");
-        add_action(L"🔢 输入配对码 / IP 发送...", "", "pair");
-        add_action(L"🪟 打开快传主窗口...", "", "dialog");
+        add_action(L"扫码发送...", "", "qr");
+        add_action(L"输入配对码 / IP...", "", "pair");
+        add_action(L"打开主窗口...", "", "dialog");
 
         std::wstring root_title = L"MT 文件快传";
         if (!peers_.empty()) {
@@ -665,7 +663,7 @@ public:
         return SHStrDupW((exe + L",0").c_str(), ppszIcon);
     }
     HRESULT STDMETHODCALLTYPE GetToolTip(IShellItemArray*, LPWSTR* ppszInfotip) override {
-        return SHStrDupW(L"局域网快传文件或文件夹到 MT 管理器 / Python 接收端", ppszInfotip);
+        return SHStrDupW(L"通过 MT 文件快传发送所选项目", ppszInfotip);
     }
     HRESULT STDMETHODCALLTYPE GetCanonicalName(GUID* pguidCommandName) override {
         *pguidCommandName = CLSID_MTQuickTransferMenu;
@@ -684,14 +682,14 @@ public:
         if (!ppEnum) return E_POINTER;
         auto peers = get_available_peers(true);
         std::vector<IExplorerCommand*> cmds;
-        cmds.push_back(new SubExplorerCommand(L"⚡ 打开实时快传浮窗 (动态发现)...", "", "flyout"));
+        cmds.push_back(new SubExplorerCommand(L"打开快传浮窗...", "", "flyout"));
         for (const auto& p : peers) {
             std::string spec = p.host + ":" + std::to_string(p.port) + "|" + p.fingerprint;
             cmds.push_back(new SubExplorerCommand(format_peer_menu_label(p), spec, "direct"));
         }
-        cmds.push_back(new SubExplorerCommand(L"📷 扫码发送...", "", "qr"));
-        cmds.push_back(new SubExplorerCommand(L"🔢 输入配对码 / IP 发送...", "", "pair"));
-        cmds.push_back(new SubExplorerCommand(L"🪟 打开快传主窗口...", "", "dialog"));
+        cmds.push_back(new SubExplorerCommand(L"扫码发送...", "", "qr"));
+        cmds.push_back(new SubExplorerCommand(L"输入配对码 / IP...", "", "pair"));
+        cmds.push_back(new SubExplorerCommand(L"打开主窗口...", "", "dialog"));
         *ppEnum = new SubCommandEnumerator(std::move(cmds));
         return S_OK;
     }

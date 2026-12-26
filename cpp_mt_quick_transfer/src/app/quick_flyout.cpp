@@ -323,8 +323,8 @@ void QuickFlyoutWindow::paint() {
     float dot_y = (float)scale_dpi(41, dpi);
     cv.fill_circle(dot_x, dot_y, scale_dpi_f(3.0f, dpi), peers_.empty() ? pal.accent : pal.success);
     std::wstring sub = !peers_.empty()
-        ? (L"实时在线 " + std::to_wstring(peers_.size()) + L" 台（上下线自动同步，点击即发）")
-        : (std::wstring(L"正在实时监测局域网 MT 管理器 / Python 客户端") + dots[anim_tick_ % 3]);
+        ? (L"在线 " + std::to_wstring(peers_.size()) + L" 台，点击发送")
+        : (std::wstring(L"正在扫描设备") + dots[anim_tick_ % 3]);
     RECT r_sub{ pad + scale_dpi(12, dpi), scale_dpi(32, dpi), cw - pad, scale_dpi(50, dpi) };
     cv.draw_text(sub, r_sub, f_small, peers_.empty() ? pal.text_secondary : pal.success);
 
@@ -339,8 +339,8 @@ void QuickFlyoutWindow::paint() {
         RECT re{ pad, y, cw - pad, y + scale_dpi(58, dpi) };
         cv.draw_text(
             scanning_hint_
-                ? L"已绕过 VPN 虚拟网卡并在物理局域网实时探测...\n如手机刚打开「文件快传 -> 接收」，设备将自动出现"
-                : L"未检测到在线接收端\n请确认手机 MT 管理器处于「接收」界面，或使用下方扫码/配对码",
+                ? L"正在扫描局域网设备...\n请确认接收端已开启文件快传"
+                : L"未发现局域网设备\n可使用下方扫码或配对码连接",
             re, f_small, pal.text_tertiary, false, D2DCanvas::Align::Center, false);
         y += scale_dpi(64, dpi);
     } else {
@@ -404,8 +404,8 @@ void QuickFlyoutWindow::paint() {
     int bh = scale_dpi(30, dpi);
     struct FBtn { int id; const wchar_t* ico; const wchar_t* label; };
     FBtn fbtns[3] = {
-        { HIT_QR,   icons::QRCode,     L"扫码发送" },
-        { HIT_PAIR, icons::Dialpad,    L"配对码/IP" },
+        { HIT_QR,   icons::QRCode,     L"扫码" },
+        { HIT_PAIR, icons::Dialpad,    L"配对码" },
         { HIT_MAIN, icons::OpenNewWin, L"主窗口" },
     };
     for (int i = 0; i < 3; ++i) {

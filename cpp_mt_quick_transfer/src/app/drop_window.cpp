@@ -138,7 +138,7 @@ bool FloatingDropWindow::create(HWND owner) {
     hwnd_ = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_ACCEPTFILES,
         L"MTQT_FloatingDropWindow",
-        L"MT 悬浮拖放快传",
+        L"MT 快传",
         WS_POPUP,
         x, y, w, h,
         nullptr, nullptr, GetModuleHandleW(nullptr), this);
@@ -189,7 +189,7 @@ bool FloatingDropWindow::is_visible() const {
 }
 
 void FloatingDropWindow::set_target_label(const std::string& label, bool has_pinned_target) {
-    target_label_ = label.empty() ? "拖放时自动选择接收端" : label;
+    target_label_ = label.empty() ? "拖放时选择设备" : label;
     pinned_target_ = has_pinned_target;
     if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -345,7 +345,7 @@ void FloatingDropWindow::paint() {
     }
 
     RECT r_hdr{ pad + isz + scale_dpi(8, dpi), scale_dpi(6, dpi), cw - scale_dpi(72, dpi), scale_dpi(32, dpi) };
-    std::wstring hdr = L"MT 快传 · 在线 " + std::to_wstring(online_count_);
+    std::wstring hdr = L"MT 快传 (" + std::to_wstring(online_count_) + L" 在线)";
     cv.draw_text(hdr, r_hdr, scale_dpi_f(12.5f, dpi), pal.text_primary, true);
 
     RECT r_main{ cw - scale_dpi(66, dpi), scale_dpi(6, dpi), cw - scale_dpi(38, dpi), scale_dpi(30, dpi) };
@@ -370,11 +370,11 @@ void FloatingDropWindow::paint() {
     cv.draw_icon(icons::Upload, r_ico, scale_dpi_f(22.0f, dpi), pal.accent);
 
     RECT r_dz1{ dz.left + 8, dz.top + scale_dpi(44, dpi), dz.right - 8, dz.top + scale_dpi(66, dpi) };
-    cv.draw_text(drag_active_ ? L"松开鼠标，立即发送" : L"拖入文件或文件夹即刻快传",
+    cv.draw_text(drag_active_ ? L"松开立即发送" : L"拖入文件或文件夹",
                  r_dz1, scale_dpi_f(12.5f, dpi), drag_active_ ? pal.accent : pal.text_primary, true, D2DCanvas::Align::Center);
 
     RECT r_dz2{ dz.left + 8, dz.top + scale_dpi(68, dpi), dz.right - 8, dz.bottom - scale_dpi(8, dpi) };
-    cv.draw_text(L"支持多选与文件夹 · 右键切换设备",
+    cv.draw_text(L"支持多选 · 右键切换设备",
                  r_dz2, scale_dpi_f(11.0f, dpi), pal.text_tertiary, false, D2DCanvas::Align::Center);
 
     // Bottom Explorer Dropdown Selector Pill

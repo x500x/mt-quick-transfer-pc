@@ -168,8 +168,7 @@ public:
                             owner_->queued_paths_.push_back(std::move(p));
                         }
                     }
-                    owner_->status_text_ = "已拖入 " + std::to_string(owner_->queued_paths_.size()) +
-                                           " 项文件/文件夹 — 点击下方设备卡片的「发送」按钮即可传输";
+                    owner_->status_text_ = "待发送队列: " + std::to_string(owner_->queued_paths_.size()) + " 项";
                     InvalidateRect(owner_->hwnd_, nullptr, FALSE);
                 }
             }
@@ -311,7 +310,7 @@ bool MainWindow::create(bool start_hidden, bool open_drop_window) {
     });
     quick_flyout_.set_on_open_main([this](const std::vector<std::wstring>& paths) {
         queued_paths_ = paths;
-        status_text_ = "已加载 " + std::to_string(queued_paths_.size()) + " 项文件/文件夹 — 请选择接收端";
+        status_text_ = "待发送队列: " + std::to_string(queued_paths_.size()) + " 项";
         ShowWindow(hwnd_, SW_RESTORE);
         ShowWindow(hwnd_, SW_SHOW);
         SetForegroundWindow(hwnd_);
@@ -399,7 +398,7 @@ void MainWindow::init_tray() {
     nid_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid_.uCallbackMessage = WM_APP_TRAY;
     nid_.hIcon = tray_icon_ ? tray_icon_ : app_icon_;
-    wcsncpy_s(nid_.szTip, L"MT 文件快传 (后台接收与局域网发现运行中)", _TRUNCATE);
+    wcsncpy_s(nid_.szTip, L"MT 文件快传", _TRUNCATE);
     tray_added_ = Shell_NotifyIconW(NIM_ADD, &nid_) != FALSE;
     if (tray_added_) {
         promote_windows11_tray_icon();
@@ -418,9 +417,9 @@ void MainWindow::remove_tray() {
 void MainWindow::update_tray_tooltip() {
     if (!tray_added_) return;
     size_t n = get_peers_snapshot().size();
-    std::wstring tip = L"MT 文件快传 • 在线 " + std::to_wstring(n) + L" 台 • " +
-                       (receiver_ && receiver_->is_running() ? L"接收中" : L"已暂停") +
-                       L"\n左键: 显示/隐藏主窗口 | 右键: 快捷菜单";
+    std::wstring tip = L"MT 文件快传 - " +
+                       std::wstring(receiver_ && receiver_->is_running() ? L"接收中" : L"已暂停") +
+                       L" (" + std::to_wstring(n) + L" 台在线)";
     NOTIFYICONDATAW d = nid_;
     d.uFlags = NIF_TIP;
     wcsncpy_s(d.szTip, tip.c_str(), _TRUNCATE);
@@ -459,68 +458,66 @@ void MainWindow::show_tray_menu() {
     if (recv_on) {
         auto ips = get_preferred_lan_ipv4_addresses();
         std::wstring ip_w = utf8_to_wide(ips.empty() ? "127.0.0.1" : ips[0]);
-        hdr = L"● 本机接收中 (" + ip_w + L":" + std::to_wstring(receiver_->listen_port()) +
-              L") • 在线 " + std::to_wstring(peers.size()) + L" 台";
+        hdr = L"接收中 (" + ip_w + L":" + std::to_wstring(receiver_->listen_port()) +
+              L")  " + std::to_wstring(peers.size()) + L" 台在线";
     } else {
-        hdr = L"○ 本机接收已暂停 • 在线 " + std::to_wstring(peers.size()) + L" 台";
+        hdr = L"接收已暂停  " + std::to_wstring(peers.size()) + L" 台在线";
     }
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, hdr.c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
-    // Quick settings & receive tools right at the top!
-    AppendMenuW(m, MF_STRING, IDM_TRAY_SETTINGS, L"⚙ 保存目录、同名策略与白名单设置...");
-    AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN_SAVEDIR, L"📂 打开接收文件保存目录");
+    AppendMenuW(m, MF_STRING, IDM_TRAY_SETTINGS, L"设置...");
+    AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN_SAVEDIR, L"打开保存目录");
     if (recv_on) {
-        AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW_QR, L"📱 查看本机接收二维码");
+        AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW_QR, L"查看接收二维码...");
     }
     ConflictPolicy cur_pol = get_conflict_policy();
     HMENU sub_conflict = CreatePopupMenu();
     AppendMenuW(sub_conflict, MF_STRING | (cur_pol == ConflictPolicy::AutoRename ? MF_CHECKED : 0),
-                IDM_TRAY_CONFLICT_RENAME, L"自动重命名（默认，例如 file (1).ext）");
+                IDM_TRAY_CONFLICT_RENAME, L"自动重命名");
     AppendMenuW(sub_conflict, MF_STRING | (cur_pol == ConflictPolicy::Overwrite ? MF_CHECKED : 0),
-                IDM_TRAY_CONFLICT_OVERWRITE, L"覆盖已存在的同名文件");
+                IDM_TRAY_CONFLICT_OVERWRITE, L"覆盖已有文件");
     AppendMenuW(sub_conflict, MF_STRING | (cur_pol == ConflictPolicy::Skip ? MF_CHECKED : 0),
-                IDM_TRAY_CONFLICT_SKIP, L"跳过已存在的同名文件");
+                IDM_TRAY_CONFLICT_SKIP, L"跳过已有文件");
     std::wstring pol_name = (cur_pol == ConflictPolicy::Overwrite) ? L"覆盖" :
-                            (cur_pol == ConflictPolicy::Skip)      ? L"跳过" : L"自动重命名";
-    std::wstring pol_lbl = L"📄 同名文件处理 (" + pol_name + L")";
+                            (cur_pol == ConflictPolicy::Skip)      ? L"跳过" : L"重命名";
+    std::wstring pol_lbl = L"同名文件 (" + pol_name + L")";
     AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(sub_conflict), pol_lbl.c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
-    // Online peers submenu (click any device to toggle permanent whitelist!)
     HMENU sub_peers = CreatePopupMenu();
     if (peers.empty()) {
-        AppendMenuW(sub_peers, MF_STRING | MF_GRAYED, 0, L"(暂无局域网在线设备)");
+        AppendMenuW(sub_peers, MF_STRING | MF_GRAYED, 0, L"(无在线设备)");
     } else {
         for (size_t i = 0; i < peers.size() && i < 20; ++i) {
             const auto& p = peers[i];
             bool wl = is_valid_fingerprint(p.fingerprint) && whitelisted_fps_.count(p.fingerprint) > 0;
             std::wstring lbl = utf8_to_wide(p.name) + L"  [" + utf8_to_wide(p.host) + L"]" +
-                               (wl ? L"  ★白名单(点击移出)" : L"  (点击加入白名单)");
+                               (wl ? L"  (白名单)" : L"");
             AppendMenuW(sub_peers, MF_STRING | (wl ? MF_CHECKED : 0),
                         IDM_TRAY_PEER_BASE + static_cast<UINT>(i), lbl.c_str());
         }
     }
-    std::wstring peers_lbl = L"📡 在线设备 (" + std::to_wstring(peers.size()) + L") / 白名单快捷管理";
+    std::wstring peers_lbl = L"在线设备 (" + std::to_wstring(peers.size()) + L")";
     AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(sub_peers), peers_lbl.c_str());
-    AppendMenuW(m, MF_STRING, IDM_TRAY_RESCAN, L"🔄 立即扫描局域网设备");
+    AppendMenuW(m, MF_STRING, IDM_TRAY_RESCAN, L"刷新设备");
     AppendMenuW(m, MF_STRING | (drop_window_.is_visible() ? MF_CHECKED : 0),
-                IDM_TRAY_DROPWIN, L"🪟 显示悬浮拖放快传窗");
+                IDM_TRAY_DROPWIN, L"悬浮拖放窗");
     AppendMenuW(m, MF_STRING | (recv_on ? MF_CHECKED : 0),
-                IDM_TRAY_RECV, L"📥 本机接收模式（允许手机 MT 扫描）");
+                IDM_TRAY_RECV, L"接收模式");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
     AppendMenuW(m, MF_STRING | (is_shell_extension_registered() ? MF_CHECKED : 0),
-                IDM_TRAY_SHELL, L"🧩 集成到资源管理器右键菜单");
+                IDM_TRAY_SHELL, L"资源管理器右键菜单");
     AppendMenuW(m, MF_STRING | (get_direct_takeover_mode() ? MF_CHECKED : 0),
-                IDM_TRAY_TAKEOVER, L"⚡ 右键直接动态接管 (实时浮窗)");
+                IDM_TRAY_TAKEOVER, L"右键使用快传浮窗");
     AppendMenuW(m, MF_STRING | (get_autostart_enabled() ? MF_CHECKED : 0),
-                IDM_TRAY_AUTOSTART, L"🚀 开机自启动（静默托盘常驻）");
+                IDM_TRAY_AUTOSTART, L"开机自启动");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
-    AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN, L"打开 MT 文件快传主窗口");
+    AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN, L"打开主窗口");
     SetMenuDefaultItem(m, IDM_TRAY_OPEN, FALSE);
-    AppendMenuW(m, MF_STRING, IDM_TRAY_EXIT, L"退出程序");
+    AppendMenuW(m, MF_STRING, IDM_TRAY_EXIT, L"退出");
 
     POINT pt{};
     GetCursorPos(&pt);
@@ -538,14 +535,12 @@ void MainWindow::show_tray_menu() {
             bool wl = whitelisted_fps_.count(p.fingerprint) > 0;
             if (wl) {
                 remove_device_from_whitelist(p.fingerprint);
-                status_text_ = "已将「" + p.name + "」移出永久接收白名单";
-                show_tray_balloon(L"MT 文件快传 - 白名单更新",
-                                  L"已将「" + utf8_to_wide(p.name) + L"」移出永久接收白名单");
+                status_text_ = "已将 " + p.name + " 移出白名单";
+                show_tray_balloon(L"MT 文件快传", L"已将 " + utf8_to_wide(p.name) + L" 移出白名单");
             } else {
                 add_device_to_whitelist(p.fingerprint, p.name, p.device_type);
-                status_text_ = "✔ 已将「" + p.name + "」加入永久接收白名单（以后自动接收）";
-                show_tray_balloon(L"MT 文件快传 - 白名单更新",
-                                  L"已将「" + utf8_to_wide(p.name) + L"」加入永久接收白名单（以后免确认自动接收）");
+                status_text_ = "已将 " + p.name + " 加入白名单";
+                show_tray_balloon(L"MT 文件快传", L"已将 " + utf8_to_wide(p.name) + L" 加入白名单");
             }
             reload_whitelist_cache();
             InvalidateRect(hwnd_, nullptr, FALSE);
@@ -599,9 +594,9 @@ void MainWindow::show_tray_menu() {
                                                                         ConflictPolicy::AutoRename;
             set_conflict_policy(pol);
             if (receiver_) receiver_->set_conflict_policy(pol);
-            status_text_ = std::string("同名文件策略已切换为「") +
-                           (pol == ConflictPolicy::Overwrite ? "覆盖同名文件" :
-                            pol == ConflictPolicy::Skip      ? "跳过同名文件" : "自动重命名") + "」";
+            status_text_ = std::string("同名文件：") +
+                           (pol == ConflictPolicy::Overwrite ? "覆盖已有文件" :
+                            pol == ConflictPolicy::Skip      ? "跳过已有文件" : "自动重命名");
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         }
@@ -611,16 +606,14 @@ void MainWindow::show_tray_menu() {
         case IDM_TRAY_TAKEOVER: {
             bool next = !get_direct_takeover_mode();
             set_direct_takeover_mode(next);
-            status_text_ = next
-                ? "已切换为「右键直接动态接管浮窗」模式（点击右键即弹出实时扫描浮窗）"
-                : "已切换为「右键级联子菜单」模式（在右键二级菜单中实时列出在线设备）";
+            status_text_ = next ? "右键菜单已切换为快传浮窗" : "右键菜单已切换为子菜单";
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         }
         case IDM_TRAY_AUTOSTART: {
             bool next = !get_autostart_enabled();
             set_autostart_enabled(next);
-            status_text_ = next ? "✔ 已开启开机自启动（静默托盘常驻）" : "已关闭开机自启动";
+            status_text_ = next ? "已开启开机自启动" : "已关闭开机自启动";
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         }
@@ -634,7 +627,7 @@ void MainWindow::show_tray_menu() {
 void MainWindow::start_lan_scan(bool silent) {
     if (!silent) {
         scanning_ = true;
-        status_text_ = "正在绕过 VPN 虚拟网卡并在物理局域网/本机实时扫描 MT 管理器与 Python 接收端...";
+        status_text_ = "正在扫描局域网设备...";
         if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
     }
     peer_monitor_.trigger_burst();
@@ -743,7 +736,7 @@ void MainWindow::handle_external_send_request(const IpcSendRequest& req) {
 
     // Fallback: populate main window queue and bring window to front
     queued_paths_ = req.paths;
-    status_text_ = "已从资源管理器加载 " + std::to_string(queued_paths_.size()) + " 项 — 请选择下方接收端或扫码发送";
+    status_text_ = "待发送队列: " + std::to_string(queued_paths_.size()) + " 项";
     ShowWindow(hwnd_, SW_RESTORE);
     ShowWindow(hwnd_, SW_SHOW);
     SetForegroundWindow(hwnd_);
@@ -793,10 +786,10 @@ void MainWindow::on_qr_decoded(const std::string& qr_text, const std::vector<std
         on_send_to_endpoints(eps, paths, IsWindowVisible(hwnd_) ? hwnd_ : nullptr);
     } else {
         int ans = MessageBoxW(hwnd_,
-            (L"已识别接收端: " + utf8_to_wide(eps[0].name) +
+            (L"设备: " + utf8_to_wide(eps[0].name) +
              L"\n地址: " + utf8_to_wide(eps[0].host) + L":" + std::to_wstring(eps[0].port) +
              L"\n配对码: " + utf8_to_wide(eps[0].pairing_code) +
-             L"\n\n是否立即选择文件发送？(点击「否」可拖入文件后再发)").c_str(),
+             L"\n\n是否立即选择文件发送？").c_str(),
             L"扫码成功", MB_YESNO | MB_ICONQUESTION);
         if (ans == IDYES) {
             on_pick_files_to_queue();
@@ -875,8 +868,7 @@ bool MainWindow::start_receiver(bool show_qr_after) {
 
     auto ips = get_preferred_lan_ipv4_addresses();
     std::string ip_str = ips.empty() ? "127.0.0.1" : ips[0];
-    status_text_ = "本机接收已开启 (" + ip_str + ":" + std::to_string(port) + ", UDP " +
-                   std::to_string(receiver_->udp_port()) + ") — MT 管理器可直接扫描发现本机";
+    status_text_ = "接收中 (" + ip_str + ":" + std::to_string(port) + ")";
     update_tray_tooltip();
     if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 
@@ -892,7 +884,7 @@ void MainWindow::stop_receiver() {
         receiver_->stop();
         receiver_.reset();
     }
-    status_text_ = "已关闭本机接收模式（手机 MT 管理器将无法扫描到本机）";
+    status_text_ = "接收已暂停";
     update_tray_tooltip();
     if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -901,12 +893,12 @@ void MainWindow::show_receive_menu(RECT btn_rect) {
     bool running = receiver_ && receiver_->is_running();
     HMENU m = CreatePopupMenu();
     if (running) {
-        AppendMenuW(m, MF_STRING, IDM_RECV_SHOW_QR, L"📱 查看本机接收二维码");
+        AppendMenuW(m, MF_STRING, IDM_RECV_SHOW_QR, L"查看接收二维码...");
     }
-    AppendMenuW(m, MF_STRING, IDM_RECV_OPEN_DIR, L"📂 打开接收保存目录");
-    AppendMenuW(m, MF_STRING, IDM_RECV_SETTINGS, L"⚙ 设置保存目录与永久白名单...");
+    AppendMenuW(m, MF_STRING, IDM_RECV_OPEN_DIR, L"打开保存目录");
+    AppendMenuW(m, MF_STRING, IDM_RECV_SETTINGS, L"设置...");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, IDM_RECV_TOGGLE, running ? L"⏹ 暂停本机接收" : L"▶ 开启本机接收");
+    AppendMenuW(m, MF_STRING, IDM_RECV_TOGGLE, running ? L"暂停接收" : L"开启接收");
 
     POINT pt{ btn_rect.left, btn_rect.bottom + 2 };
     ClientToScreen(hwnd_, &pt);
@@ -955,14 +947,14 @@ void MainWindow::on_open_settings(bool from_tray) {
     cb.on_save_dir_changed = [this](const std::wstring& new_dir) {
         save_dir_ = new_dir;
         if (receiver_) receiver_->set_save_dir(new_dir);
-        status_text_ = "已更改接收保存目录: " + wide_to_utf8(new_dir);
+        status_text_ = "保存目录已更改: " + wide_to_utf8(new_dir);
         if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
     };
     cb.on_conflict_policy_changed = [this](ConflictPolicy pol) {
         if (receiver_) receiver_->set_conflict_policy(pol);
-        status_text_ = std::string("同名文件策略已更改为「") +
-                       (pol == ConflictPolicy::Overwrite ? "覆盖同名文件" :
-                        pol == ConflictPolicy::Skip      ? "跳过同名文件" : "自动重命名") + "」";
+        status_text_ = std::string("同名文件：") +
+                       (pol == ConflictPolicy::Overwrite ? "覆盖已有文件" :
+                        pol == ConflictPolicy::Skip      ? "跳过已有文件" : "自动重命名");
         if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
     };
     cb.on_auto_receive_changed = [this](bool en) {
@@ -971,14 +963,12 @@ void MainWindow::on_open_settings(bool from_tray) {
         }
     };
     cb.on_direct_takeover_changed = [this](bool en) {
-        status_text_ = en
-            ? "已启用「右键直接动态接管浮窗」模式"
-            : "已切换为「右键级联子菜单」模式";
+        status_text_ = en ? "右键菜单已切换为快传浮窗" : "右键菜单已切换为子菜单";
         if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
     };
     cb.on_whitelist_changed = [this]() {
         reload_whitelist_cache();
-        status_text_ = "已更新永久接收白名单（当前 " + std::to_string(whitelisted_fps_.size()) + " 台设备）";
+        status_text_ = "白名单已更新 (" + std::to_string(whitelisted_fps_.size()) + " 台)";
         if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
     };
     cb.get_online_peers = [this]() {
@@ -995,11 +985,11 @@ void MainWindow::on_toggle_shell_extension() {
     bool installed = is_shell_extension_registered();
     if (installed) {
         int ans = MessageBoxW(hwnd_,
-            L"当前已安装 Windows 文件资源管理器右键菜单「MT 文件快传」。\n是否卸载右键菜单集成？",
-            L"资源管理器右键菜单", MB_YESNO | MB_ICONQUESTION);
+            L"是否卸载资源管理器右键菜单「MT 文件快传」？",
+            L"右键菜单", MB_YESNO | MB_ICONQUESTION);
         if (ans == IDYES) {
             unregister_shell_extension();
-            status_text_ = "已卸载文件资源管理器右键菜单";
+            status_text_ = "已卸载右键菜单";
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
     } else {
@@ -1008,12 +998,10 @@ void MainWindow::on_toggle_shell_extension() {
         std::wstring exe = dir + L"\\MTQuickTransfer.exe";
         std::string err;
         if (register_shell_extension(dll, exe, &err)) {
-            status_text_ = "✔ 已集成到资源管理器右键菜单！(无需管理员权限；Win11 请在右键或「显示更多选项」中查看)";
+            status_text_ = "已安装资源管理器右键菜单";
             MessageBoxW(hwnd_,
-                L"✔ 成功集成到 Windows 文件资源管理器右键菜单！\n\n"
-                L"现在您可以在任意单文件、多文件或文件夹上右键：\n"
-                L"选择「MT 文件快传 ▶」即可直接选择局域网在线的 MT 管理器 / Python 接收端发送！\n\n"
-                L"(Windows 11 默认折叠菜单请点击「显示更多选项」或按 Shift+F10 查看动态设备子菜单)",
+                L"已添加资源管理器右键菜单「MT 文件快传」。\n\n"
+                L"Windows 11 请在右键后点击「显示更多选项」或按 Shift+F10 查看。",
                 L"安装成功", MB_ICONINFORMATION);
         } else {
             MessageBoxW(hwnd_, utf8_to_wide("安装右键菜单失败:\n" + err).c_str(), L"安装失败", MB_ICONERROR);
@@ -1092,10 +1080,10 @@ void MainWindow::on_send_to_endpoints(const std::vector<PeerEndpoint>& endpoints
     if (endpoints.empty() || paths.empty()) return;
     SendResult res = run_send_files_dialog(parent, identity_, device_name_, endpoints, paths);
     if (res.ok) {
-        status_text_ = "✔ 发送成功 -> " + res.peer_name + " (" + std::to_string(res.entry_count) +
-                       " 项, " + format_bytes(res.total_bytes) + ", 配对码 " + res.verification_code + ")";
+        status_text_ = "发送完成 -> " + res.peer_name + " (" + std::to_string(res.entry_count) +
+                       " 项，" + format_bytes(res.total_bytes) + ")";
     } else {
-        status_text_ = "✖ 发送未完成: " + res.error;
+        status_text_ = "发送失败: " + res.error;
     }
     if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -1106,9 +1094,9 @@ void MainWindow::on_send_text_to_endpoints(const std::vector<PeerEndpoint>& endp
     if (!prompt_send_text_dialog(parent ? parent : hwnd_, text, syntax)) return;
     SendResult res = run_send_text_dialog(parent, identity_, device_name_, endpoints, text, syntax);
     if (res.ok) {
-        status_text_ = "✔ 文本发送成功 -> " + res.peer_name + " (配对码 " + res.verification_code + ")";
+        status_text_ = "文本已发送 -> " + res.peer_name;
     } else {
-        status_text_ = "✖ 文本发送失败: " + res.error;
+        status_text_ = "文本发送失败: " + res.error;
     }
     if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -1118,12 +1106,12 @@ void MainWindow::show_drop_target_picker(HWND anchor, POINT screen_pt, const std
     HMENU m = CreatePopupMenu();
 
     if (!drop_paths) {
-        AppendMenuW(m, MF_STRING | (!has_pinned_ ? MF_CHECKED : 0), 9001, L"拖放时弹窗选择接收端");
+        AppendMenuW(m, MF_STRING | (!has_pinned_ ? MF_CHECKED : 0), 9001, L"拖放时选择设备");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     }
 
     if (peers.empty()) {
-        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"(暂无在线接收端 — 点击下方重新扫描)");
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"(无在线设备)");
     } else {
         for (size_t i = 0; i < peers.size() && i < 20; ++i) {
             const auto& p = peers[i];
@@ -1137,9 +1125,9 @@ void MainWindow::show_drop_target_picker(HWND anchor, POINT screen_pt, const std
     }
 
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, 9002, L"📷 框选屏幕扫码发送...");
-    AppendMenuW(m, MF_STRING, 9003, L"🔢 输入配对码 / IP 发送...");
-    AppendMenuW(m, MF_STRING, 9004, L"🔄 立即刷新在线设备");
+    AppendMenuW(m, MF_STRING, 9002, L"框选屏幕扫码...");
+    AppendMenuW(m, MF_STRING, 9003, L"输入配对码 / IP...");
+    AppendMenuW(m, MF_STRING, 9004, L"刷新设备");
 
     SetForegroundWindow(anchor);
     int cmd = TrackPopupMenu(m, TPM_LEFTALIGN | TPM_RETURNCMD, screen_pt.x, screen_pt.y, 0, anchor, nullptr);
@@ -1159,7 +1147,7 @@ void MainWindow::show_drop_target_picker(HWND anchor, POINT screen_pt, const std
     } else if (cmd == 9001) {
         has_pinned_ = false;
         pinned_fp_.clear();
-        drop_window_.set_target_label("拖放时自动选择接收端", false);
+        drop_window_.set_target_label("拖放时选择设备", false);
         InvalidateRect(hwnd_, nullptr, FALSE);
     } else if (cmd == 9002) {
         std::string qr, err;
@@ -1182,21 +1170,21 @@ void MainWindow::show_peer_context_menu(size_t index, POINT screen_pt) {
 
     HMENU m = CreatePopupMenu();
     if (!queued_paths_.empty()) {
-        std::wstring lbl = L"立即发送已选的 " + std::to_wstring(queued_paths_.size()) + L" 项";
+        std::wstring lbl = L"发送已选的 " + std::to_wstring(queued_paths_.size()) + L" 项";
         AppendMenuW(m, MF_STRING, IDM_PEER_SEND_QUEUED, lbl.c_str());
     }
     AppendMenuW(m, MF_STRING, IDM_PEER_SEND_FILES, L"选择文件发送...");
     AppendMenuW(m, MF_STRING, IDM_PEER_SEND_FOLDER, L"选择文件夹发送...");
-    AppendMenuW(m, MF_STRING, IDM_PEER_SEND_TEXT, L"发送文本 / 剪贴板...");
+    AppendMenuW(m, MF_STRING, IDM_PEER_SEND_TEXT, L"发送文本...");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     bool is_pin = has_pinned_ && p.fingerprint == pinned_fp_;
-    AppendMenuW(m, MF_STRING | (is_pin ? MF_CHECKED : 0), IDM_PEER_SET_DEFAULT, L"设为悬浮拖放窗默认目标");
+    AppendMenuW(m, MF_STRING | (is_pin ? MF_CHECKED : 0), IDM_PEER_SET_DEFAULT, L"设为悬浮窗默认设备");
     bool is_wl = is_valid_fingerprint(p.fingerprint) && whitelisted_fps_.count(p.fingerprint) > 0;
     if (is_valid_fingerprint(p.fingerprint)) {
         AppendMenuW(m, MF_STRING | (is_wl ? MF_CHECKED : 0), IDM_PEER_WHITELIST,
-                    is_wl ? L"已加入永久接收白名单 (点击移出)" : L"⭐ 加入永久接收白名单 (自动接收)");
+                    is_wl ? L"移出白名单" : L"加入白名单");
     }
-    AppendMenuW(m, MF_STRING, IDM_PEER_COPY_ADDR, L"复制 IP:端口");
+    AppendMenuW(m, MF_STRING, IDM_PEER_COPY_ADDR, L"复制地址");
 
     int cmd = TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_RETURNCMD, screen_pt.x, screen_pt.y, 0, hwnd_, nullptr);
     DestroyMenu(m);
@@ -1221,7 +1209,7 @@ void MainWindow::show_peer_context_menu(size_t index, POINT screen_pt) {
         if (is_pin) {
             has_pinned_ = false;
             pinned_fp_.clear();
-            drop_window_.set_target_label("拖放时自动选择接收端", false);
+            drop_window_.set_target_label("拖放时选择设备", false);
         } else {
             has_pinned_ = true;
             pinned_fp_ = p.fingerprint;
@@ -1232,10 +1220,10 @@ void MainWindow::show_peer_context_menu(size_t index, POINT screen_pt) {
     } else if (cmd == IDM_PEER_WHITELIST) {
         if (is_wl) {
             remove_device_from_whitelist(p.fingerprint);
-            status_text_ = "已将「" + p.name + "」移出永久接收白名单";
+            status_text_ = "已将 " + p.name + " 移出白名单";
         } else {
             add_device_to_whitelist(p.fingerprint, p.name, p.device_type);
-            status_text_ = "✔ 已将「" + p.name + "」加入永久接收白名单（以后自动接收）";
+            status_text_ = "已将 " + p.name + " 加入白名单";
         }
         reload_whitelist_cache();
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1261,11 +1249,11 @@ void MainWindow::on_toolbar_click(int btn_id, RECT btn_rect) {
             break;
         case BTN_QR: {
             HMENU m = CreatePopupMenu();
-            AppendMenuW(m, MF_STRING, IDM_QR_SCREEN, L"✂ 框选屏幕二维码 (推荐)");
-            AppendMenuW(m, MF_STRING, IDM_QR_WEBCAM, L"📷 摄像头实时扫码");
-            AppendMenuW(m, MF_STRING, IDM_QR_CLIPBOARD, L"📋 识别剪贴板图片 / 文本");
-            AppendMenuW(m, MF_STRING, IDM_QR_FILE, L"🖼 从图片文件识别二维码...");
-            AppendMenuW(m, MF_STRING, IDM_QR_TEXT, L"📝 粘贴 mtquick:1 二维码文本...");
+            AppendMenuW(m, MF_STRING, IDM_QR_SCREEN, L"框选屏幕扫码");
+            AppendMenuW(m, MF_STRING, IDM_QR_WEBCAM, L"摄像头扫码");
+            AppendMenuW(m, MF_STRING, IDM_QR_CLIPBOARD, L"识别剪贴板");
+            AppendMenuW(m, MF_STRING, IDM_QR_FILE, L"从图片识别...");
+            AppendMenuW(m, MF_STRING, IDM_QR_TEXT, L"粘贴二维码文本...");
             POINT pt{ btn_rect.left, btn_rect.bottom + 2 };
             ClientToScreen(hwnd_, &pt);
             int cmd = TrackPopupMenu(m, TPM_LEFTALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd_, nullptr);
@@ -1348,8 +1336,8 @@ void MainWindow::layout_rects() {
     int by = (cmd_h - bh) / 2;
     int gap = scale_dpi(4, dpi);
 
-    // Right-pinned Settings button (just like Explorer's right-side Details/Settings button)
-    int set_w = scale_dpi(114, dpi);
+    // Right-pinned Settings button
+    int set_w = scale_dpi(76, dpi);
     RECT r_set{ cw - pad - set_w, by, cw - pad, by + bh };
 
     struct CmdDef {
@@ -1361,7 +1349,7 @@ void MainWindow::layout_rects() {
         { BTN_QR,      icons::QRCode,     L"扫码",                                    80,  false, false,   true,  false, false },
         { BTN_PAIR,    icons::Dialpad,    L"配对码",                                  78,  false, false,   false, false, true  },
         { BTN_DROPWIN, icons::OpenNewWin, L"悬浮窗",                                  78,  false, drop_on, false, drop_on, false },
-        { BTN_RECV,    icons::Download,   recv_on ? L"接收中" : L"本机接收",          92,  false, recv_on, true,  recv_on, false },
+        { BTN_RECV,    icons::Download,   recv_on ? L"接收中" : L"接收",              86,  false, recv_on, true,  recv_on, false },
         { BTN_SHELL,   shell_on ? icons::CheckMark : icons::Puzzle,
                        shell_on ? L"右键菜单" : L"安装右键",                          88,  false, shell_on, false, false, false },
     };
@@ -1373,7 +1361,7 @@ void MainWindow::layout_rects() {
         toolbar_btns_.push_back({ d.id, { bx, by, bx + bw, by + bh }, d.ico, d.lbl, d.accent, d.active, d.drop, d.dot, d.sep });
         bx += bw + gap + (d.sep ? scale_dpi(9, dpi) : 0);
     }
-    toolbar_btns_.push_back({ BTN_SETTINGS, r_set, icons::Settings, L"设置与白名单", false, false, false, false, false });
+    toolbar_btns_.push_back({ BTN_SETTINGS, r_set, icons::Settings, L"设置", false, false, false, false, false });
 
     // 2. Windows 11 File Explorer Address / Breadcrumb Bar (42px)
     int addr_h = scale_dpi(42, dpi);
@@ -1560,7 +1548,7 @@ void MainWindow::paint() {
             cv.fill_round_rect(ab.rect, r4, fill, 1.0f, stroke, 1.0f);
             RECT ir{ ab.rect.left + scale_dpi(7, dpi), ab.rect.top, ab.rect.left + scale_dpi(22, dpi), ab.rect.bottom };
             cv.draw_icon(ab.icon, ir, scale_dpi_f(12.0f, dpi), ab.active ? pal.success : pal.text_secondary);
-            std::wstring wtxt = L"白名单 " + std::to_wstring(whitelisted_fps_.size()) + L" 台";
+            std::wstring wtxt = L"白名单 " + std::to_wstring(whitelisted_fps_.size());
             RECT tr{ ir.right + scale_dpi(4, dpi), ab.rect.top, ab.rect.right - scale_dpi(6, dpi), ab.rect.bottom };
             cv.draw_text(wtxt, tr, f_small, ab.active ? pal.success : pal.text_secondary, ab.active);
             continue;
@@ -1573,8 +1561,8 @@ void MainWindow::paint() {
             float dy = (float)((ab.rect.top + ab.rect.bottom) / 2);
             cv.fill_circle(dx, dy, scale_dpi_f(3.5f, dpi), recv_on ? pal.success : pal.text_tertiary);
             std::wstring rtxt = recv_on
-                ? (L"本机接收  " + ip_w + L":" + std::to_wstring(receiver_->listen_port()))
-                : L"本机接收已暂停（点击开启）";
+                ? (L"接收  " + ip_w + L":" + std::to_wstring(receiver_->listen_port()))
+                : L"接收已暂停";
             RECT tr{ ab.rect.left + scale_dpi(20, dpi), ab.rect.top, ab.rect.right - scale_dpi(4, dpi), ab.rect.bottom };
             cv.draw_text(rtxt, tr, f_small, recv_on ? pal.text_primary : pal.text_secondary, recv_on);
 
@@ -1585,7 +1573,7 @@ void MainWindow::paint() {
             RECT ir{ ab.rect.left + scale_dpi(6, dpi), ab.rect.top, ab.rect.left + scale_dpi(22, dpi), ab.rect.bottom };
             cv.draw_icon(icons::FolderOpen, ir, scale_dpi_f(13.0f, dpi), pal.accent);
             RECT tr{ ir.right + scale_dpi(5, dpi), ab.rect.top, ab.rect.right - scale_dpi(6, dpi), ab.rect.bottom };
-            cv.draw_text(L"保存到: " + save_dir_, tr, f_small, pal.text_secondary);
+            cv.draw_text(save_dir_, tr, f_small, pal.text_secondary);
         }
     }
 
@@ -1612,11 +1600,11 @@ void MainWindow::paint() {
 
         std::wstring main_txt;
         if (drag_over_zone_) {
-            main_txt = L"松开添加到发送队列（也可直接拖放到下方任意设备行立即发送）";
+            main_txt = L"松开添加到发送队列";
         } else if (queued_paths_.empty()) {
-            main_txt = L"将文件或文件夹拖放到此处（支持多选，或直接拖到下方在线设备）";
+            main_txt = L"拖入文件或文件夹即可发送";
         } else {
-            main_txt = L"待发送队列 (" + std::to_wstring(queued_paths_.size()) + L" 项)：";
+            main_txt = L"待发送 (" + std::to_wstring(queued_paths_.size()) + L" 项)：";
             for (size_t i = 0; i < std::min<size_t>(queued_paths_.size(), 3); ++i) {
                 if (i > 0) main_txt += L"、";
                 main_txt += path_basename(queued_paths_[i]);
@@ -1627,7 +1615,7 @@ void MainWindow::paint() {
         cv.draw_text(main_txt, rt1, f_bold, drag_over_zone_ ? pal.accent : pal.text_primary, true);
 
         RECT rt2{ tx, drop_zone_rect_.top + scale_dpi(40, dpi), text_r, drop_zone_rect_.bottom - scale_dpi(12, dpi) };
-        cv.draw_text(L"支持资源管理器右键动态接管快传 · 4 通道并行高速传输 · 兼容 MT 管理器与 Python 双端",
+        cv.draw_text(L"支持多选，也可直接拖到下方设备行发送",
                      rt2, f_small, pal.text_secondary);
 
         for (const auto& qb : queue_btns_) {
@@ -1665,9 +1653,9 @@ void MainWindow::paint() {
                              (float)x2, (float)(col_hdr_rect_.bottom - scale_dpi(6, dpi)), pal.border, 1.0f);
             }
         };
-        draw_col(col_name_l, col_addr_l, L"设备名称 (" + std::to_wstring(peers.size()) + L")", true);
-        draw_col(col_addr_l, col_sas_l,  L"局域网地址", true);
-        draw_col(col_sas_l,  col_act_l,  L"安全配对码", true);
+        draw_col(col_name_l, col_addr_l, L"设备 (" + std::to_wstring(peers.size()) + L")", true);
+        draw_col(col_addr_l, col_sas_l,  L"地址", true);
+        draw_col(col_sas_l,  col_act_l,  L"配对码", true);
         draw_col(col_act_l,  col_hdr_rect_.right, L"操作", false);
     }
 
@@ -1682,11 +1670,11 @@ void MainWindow::paint() {
                      scale_dpi_f(28.0f, dpi), pal.text_tertiary);
         RECT er1{ peers_area_rect_.left + scale_dpi(24, dpi), cy_mid + scale_dpi(40, dpi),
                   peers_area_rect_.right - scale_dpi(24, dpi), cy_mid + scale_dpi(64, dpi) };
-        cv.draw_text(scanning_.load() ? L"正在物理局域网实时扫描在线设备..." : L"暂未发现局域网在线接收端",
+        cv.draw_text(scanning_.load() ? L"正在扫描局域网设备..." : L"未发现局域网设备",
                      er1, f_bold, pal.text_secondary, true, D2DCanvas::Align::Center);
         RECT er2{ peers_area_rect_.left + scale_dpi(24, dpi), cy_mid + scale_dpi(66, dpi),
                   peers_area_rect_.right - scale_dpi(24, dpi), cy_mid + scale_dpi(104, dpi) };
-        cv.draw_text(L"请确认手机 MT 管理器已打开「文件快传 -> 接收」并处于同一 Wi-Fi，或点击上方「扫码」/「配对码」直连",
+        cv.draw_text(L"请确认手机 MT 管理器已进入接收界面，或使用上方扫码 / 配对码连接",
                      er2, f_small, pal.text_tertiary, false, D2DCanvas::Align::Center, false);
     } else {
         for (const auto& card : peer_cards_) {
@@ -1797,15 +1785,15 @@ void MainWindow::paint() {
     cv.fill_rect(sbar, pal.bg);
     cv.draw_line(0, (float)sbar.top, (float)cw, (float)sbar.top, pal.border, 1.0f);
 
-    std::wstring cnt_txt = std::to_wstring(peers.size()) + L" 台在线设备";
-    RECT rcnt{ scale_dpi(14, dpi), sbar.top, scale_dpi(106, dpi), sbar.bottom };
+    std::wstring cnt_txt = std::to_wstring(peers.size()) + L" 台设备";
+    RECT rcnt{ scale_dpi(14, dpi), sbar.top, scale_dpi(96, dpi), sbar.bottom };
     cv.draw_text(cnt_txt, rcnt, f_small, pal.text_secondary);
     cv.draw_line((float)rcnt.right, (float)(sbar.top + scale_dpi(6, dpi)),
                  (float)rcnt.right, (float)(sbar.bottom - scale_dpi(6, dpi)), pal.control_border, 1.0f);
 
-    int proto_w = scale_dpi(134, dpi);
+    int proto_w = scale_dpi(114, dpi);
     RECT rproto{ cw - proto_w - scale_dpi(12, dpi), sbar.top, cw - scale_dpi(12, dpi), sbar.bottom };
-    cv.draw_text(L"MTQ5 v5 · TLSv1.2", rproto, f_small, pal.text_tertiary, false, D2DCanvas::Align::Right);
+    cv.draw_text(L"MTQ5 · TLS 1.2", rproto, f_small, pal.text_tertiary, false, D2DCanvas::Align::Right);
 
     RECT stxt{ rcnt.right + scale_dpi(10, dpi), sbar.top, rproto.left - scale_dpi(8, dpi), sbar.bottom };
     cv.draw_text(utf8_to_wide(status_text_), stxt, f_small, pal.text_secondary);
@@ -1871,8 +1859,8 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                 delete heap_peers;
                 if (!silent) {
                     status_text_ = n > 0
-                        ? ("扫描完成：发现 " + std::to_string(n) + " 台局域网在线接收端")
-                        : "扫描完成：暂未发现局域网在线接收端（可使用「扫码」或「配对码/IP」直连）";
+                        ? ("已发现 " + std::to_string(n) + " 台设备")
+                        : "未发现局域网设备";
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
             }
@@ -1910,7 +1898,7 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                                             sync->offer.sender_name,
                                             sync->offer.sender_device_type);
                     reload_whitelist_cache();
-                    status_text_ = "✔ 已将「" + sync->offer.sender_name + "」加入永久接收白名单（以后自动接收）";
+                    status_text_ = "已将 " + sync->offer.sender_name + " 加入白名单";
                     InvalidateRect(hwnd_, nullptr, FALSE);
                 }
                 {
@@ -1935,38 +1923,35 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                     HWND msg_owner = IsWindowVisible(hwnd_) ? hwnd_ : nullptr;
                     UINT extra_mb = msg_owner ? 0u : (MB_SETFOREGROUND | MB_TOPMOST);
                     if (res->offer.is_text) {
-                        status_text_ = std::string(was_auto ? "✔ [白名单自动接收] " : "✔ ") +
-                                       "已接收文本 (来自 " + res->offer.sender_name + ")";
+                        status_text_ = "已接收文本 (来自 " + res->offer.sender_name + ")";
                         std::wstring wtext = utf8_to_wide(res->received_text);
                         if (was_auto) {
                             if (wtext.size() > 160) wtext = wtext.substr(0, 160) + L"...";
-                            show_tray_balloon(L"MT 文件快传 - 自动接收文本",
-                                              L"来自「" + utf8_to_wide(res->offer.sender_name) + L"」:\n" + wtext);
+                            show_tray_balloon(L"收到文本 - " + utf8_to_wide(res->offer.sender_name), wtext);
                         } else {
                             if (wtext.size() > 800) wtext = wtext.substr(0, 800) + L"...";
                             MessageBoxW(msg_owner,
-                                (L"收到来自「" + utf8_to_wide(res->offer.sender_name) + L"」的文本:\n\n" + wtext).c_str(),
-                                L"接收文本完成", MB_ICONINFORMATION | extra_mb);
+                                (L"来自 " + utf8_to_wide(res->offer.sender_name) + L" 的文本:\n\n" + wtext).c_str(),
+                                L"接收文本", MB_ICONINFORMATION | extra_mb);
                         }
                     } else {
                         std::string skip_note = (res->skipped_count > 0)
                             ? ("，跳过 " + std::to_string(res->skipped_count) + " 个同名文件")
                             : "";
                         std::wstring wskip_note = (res->skipped_count > 0)
-                            ? (L"（跳过 " + std::to_wstring(res->skipped_count) + L" 个同名文件）")
+                            ? (L"，跳过 " + std::to_wstring(res->skipped_count) + L" 个同名文件")
                             : L"";
-                        status_text_ = std::string(was_auto ? "✔ [白名单自动接收] " : "✔ ") +
-                                       "已接收 " + std::to_string(res->offer.entry_count) + " 项" + skip_note +
+                        status_text_ = "已接收 " + std::to_string(res->offer.entry_count) + " 项" + skip_note +
                                        " -> " + wide_to_utf8(save_dir_);
                         if (was_auto) {
-                            show_tray_balloon(L"MT 文件快传 - 白名单自动接收完成",
-                                              L"已自动处理来自「" + utf8_to_wide(res->offer.sender_name) + L"」的 " +
-                                              std::to_wstring(res->offer.entry_count) + L" 项" + wskip_note +
-                                              L"\n保存目录: " + save_dir_);
+                            show_tray_balloon(L"接收完成 - " + utf8_to_wide(res->offer.sender_name),
+                                              L"共 " + std::to_wstring(res->offer.entry_count) + L" 项" + wskip_note +
+                                              L"\n" + save_dir_);
                         } else {
                             int ans = MessageBoxW(msg_owner,
-                                (L"✔ 文件接收完成！" + wskip_note + L"\n来源: " + utf8_to_wide(res->offer.sender_name) +
-                                 L"\n保存位置: " + save_dir_ + L"\n\n是否立即在文件资源管理器中打开目录？").c_str(),
+                                (L"已接收来自 " + utf8_to_wide(res->offer.sender_name) + L" 的 " +
+                                 std::to_wstring(res->offer.entry_count) + L" 项" + wskip_note +
+                                 L"\n保存位置: " + save_dir_ + L"\n\n是否打开保存目录？").c_str(),
                                 L"接收完成", MB_YESNO | MB_ICONINFORMATION | extra_mb);
                             if (ans == IDYES) {
                                 ShellExecuteW(msg_owner, L"open", save_dir_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -1974,7 +1959,7 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                         }
                     }
                 } else if (res->accepted) {
-                    status_text_ = "✖ 接收失败: " + res->error;
+                    status_text_ = "接收失败: " + res->error;
                 }
                 delete res;
                 InvalidateRect(hwnd_, nullptr, FALSE);
@@ -2152,8 +2137,8 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                 peer_monitor_.set_fast_mode(quick_flyout_.is_visible());
                 if (!shown_tray_hint_) {
                     shown_tray_hint_ = true;
-                    show_tray_balloon(L"MT 文件快传已最小化到系统托盘",
-                                      L"后台持续保持本机可被手机扫描，右键托盘图标可随时设置保存目录、白名单与开机自启。");
+                    show_tray_balloon(L"MT 文件快传",
+                                      L"已最小化到系统托盘，右键图标可打开菜单或退出。");
                 }
                 return 0;
             }

@@ -17,8 +17,8 @@ BEGIN
     BEGIN
         BLOCK "080404b0"
         BEGIN
-            VALUE "CompanyName", "MT Quick Transfer Interop"
-            VALUE "FileDescription", "MT 文件快传 (Windows 资源管理器集成版)"
+            VALUE "CompanyName", "MTQuickTransfer"
+            VALUE "FileDescription", "MT 文件快传"
             VALUE "FileVersion", "1.0.0.0"
             VALUE "InternalName", "MTQuickTransfer"
             VALUE "OriginalFilename", "MTQuickTransfer.exe"

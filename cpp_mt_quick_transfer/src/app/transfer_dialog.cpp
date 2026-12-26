@@ -70,7 +70,7 @@ struct SendDlgState {
     std::atomic<bool> cancel{ false };
     std::mutex  mtx;
     std::string target_label;
-    std::string stage_text = "正在连接接收端...";
+    std::string stage_text = "正在连接...";
     std::string sas_code;
     std::string current_item;
     int64_t     bytes_done = 0;
@@ -206,7 +206,7 @@ LRESULT CALLBACK SendDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             cv.draw_text(L"发送到: " + utf8_to_wide(target), rt, scale_dpi_f(13.5f, dpi), pal.text_primary, true);
 
             RECT rs{ pad, scale_dpi(40, dpi), cw - pad, scale_dpi(60, dpi) };
-            cv.draw_text(utf8_to_wide(fin ? (ok ? "传输完成！" : ("传输失败: " + err)) : stage),
+            cv.draw_text(utf8_to_wide(fin ? (ok ? "传输完成" : ("传输失败: " + err)) : stage),
                          rs, scale_dpi_f(12.0f, dpi), fin ? (ok ? pal.success : pal.danger) : pal.text_secondary);
 
             // Fluent SAS Verification Card
@@ -215,7 +215,7 @@ LRESULT CALLBACK SendDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             RECT clbl{ card.left + scale_dpi(12, dpi), card.top + scale_dpi(8, dpi),
                        card.right - scale_dpi(12, dpi), card.top + scale_dpi(26, dpi) };
-            cv.draw_text(L"安全配对验证码（请在接收端核对并点击接收）",
+            cv.draw_text(L"配对码（请在接收端核对）",
                          clbl, scale_dpi_f(11.5f, dpi), pal.text_secondary, false, D2DCanvas::Align::Center);
 
             RECT csas{ card.left, card.top + scale_dpi(26, dpi), card.right, card.bottom - scale_dpi(6, dpi) };
@@ -277,7 +277,7 @@ SendResult run_send_dialog_impl(HWND owner,
     int dpi = get_window_dpi(owner);
     HWND hwnd = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
-        L"MTQT_SendProgressDlg", L"MT 文件快传 - 发送中",
+        L"MTQT_SendProgressDlg", L"发送中 - MT 文件快传",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         CW_USEDEFAULT, CW_USEDEFAULT, scale_dpi(480, dpi), scale_dpi(304, dpi),
         owner, nullptr, GetModuleHandleW(nullptr), &st);
@@ -289,7 +289,7 @@ SendResult run_send_dialog_impl(HWND owner,
                 std::lock_guard<std::mutex> lk(st.mtx);
                 st.sas_code = code;
                 if (!ep.name.empty()) st.target_label = ep.name + " (" + ep.host + ":" + std::to_string(ep.port) + ")";
-                st.stage_text = "等待接收端确认接收...";
+                st.stage_text = "等待对方确认...";
             }
             if (IsWindow(st.hwnd)) PostMessageW(st.hwnd, WM_APP_SEND_WAITING, 0, 0);
         };
@@ -375,7 +375,7 @@ LRESULT CALLBACK OfferDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->bg_brush = CreateSolidBrush(pal.bg);
 
             st->chk_trust = CreateWindowExW(0, L"BUTTON",
-                L"永久信任此设备（加入白名单，以后免确认自动接收）",
+                L"以后自动接收此设备的文件",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                 scale_dpi(18, dpi), scale_dpi(240, dpi), scale_dpi(430, dpi), scale_dpi(24, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_OFFER_TRUST_PERM)), nullptr, nullptr);
@@ -462,15 +462,15 @@ LRESULT CALLBACK OfferDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 RECT ri{ pad, scale_dpi(15, dpi), pad + scale_dpi(22, dpi), scale_dpi(37, dpi) };
                 cv.draw_icon(icons::Download, ri, scale_dpi_f(16.0f, dpi), pal.accent);
 
-                std::wstring hdr = L"收到来自「" + utf8_to_wide(o.sender_name) + L"」的" +
-                                   (o.is_text ? L"文本传输请求" : L"文件传输请求");
+                std::wstring hdr = L"来自 " + utf8_to_wide(o.sender_name) + L" 的" +
+                                   (o.is_text ? L"文本" : L"文件");
                 RECT r1{ ri.right + scale_dpi(8, dpi), scale_dpi(14, dpi), cw - pad, scale_dpi(38, dpi) };
                 cv.draw_text(hdr, r1, scale_dpi_f(13.5f, dpi), pal.text_primary, true);
 
-                std::wstring info = L"来源 IP: " + utf8_to_wide(o.remote_ip) +
+                std::wstring info = utf8_to_wide(o.remote_ip) +
                                     L"   ·   " + utf8_to_wide(o.is_text
-                                        ? ("长度 " + std::to_string(o.text_length) + " 字符")
-                                        : ("共 " + std::to_string(o.entry_count) + " 项，总计 " + format_bytes(o.total_bytes)));
+                                        ? (std::to_string(o.text_length) + " 字符")
+                                        : (std::to_string(o.entry_count) + " 项，" + format_bytes(o.total_bytes)));
                 RECT r2{ pad, scale_dpi(40, dpi), cw - pad, scale_dpi(60, dpi) };
                 cv.draw_text(info, r2, scale_dpi_f(12.0f, dpi), pal.text_secondary);
 
@@ -488,7 +488,7 @@ LRESULT CALLBACK OfferDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 cv.fill_round_rect(card, r6, pal.surface, 1.0f, pal.accent, 1.5f);
 
                 RECT cl{ card.left, card.top + scale_dpi(10, dpi), card.right, card.top + scale_dpi(30, dpi) };
-                cv.draw_text(L"请核对发送端屏幕上的 6 位配对验证码",
+                cv.draw_text(L"核对发送端配对码",
                              cl, scale_dpi_f(11.5f, dpi), pal.text_secondary, false, D2DCanvas::Align::Center);
 
                 RECT cvr{ card.left, card.top + scale_dpi(34, dpi), card.right, card.bottom - scale_dpi(10, dpi) };
@@ -599,7 +599,7 @@ LRESULT CALLBACK RecvQrDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             if (st) {
                 RECT r1{ scale_dpi(16, dpi), scale_dpi(12, dpi), cw - scale_dpi(16, dpi), scale_dpi(36, dpi) };
-                cv.draw_text(L"使用 MT 管理器扫码向本机发送文件", r1, scale_dpi_f(13.5f, dpi),
+                cv.draw_text(L"使用 MT 管理器扫码发送到本机", r1, scale_dpi_f(13.5f, dpi),
                              pal.text_primary, true, D2DCanvas::Align::Center);
 
                 // Crisp rounded white QR card with hairline border
@@ -628,8 +628,8 @@ LRESULT CALLBACK RecvQrDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
                 auto ips = get_preferred_lan_ipv4_addresses();
                 std::string ip_line = ips.empty() ? "127.0.0.1" : ips[0];
-                std::wstring info = L"设备名: " + utf8_to_wide(st->device_name) +
-                                    L"   ·   地址: " + utf8_to_wide(ip_line) + L":" + std::to_wstring(st->port) + L"\n" +
+                std::wstring info = utf8_to_wide(st->device_name) +
+                                    L"   ·   " + utf8_to_wide(ip_line) + L":" + std::to_wstring(st->port) + L"\n" +
                                     L"保存目录: " + st->save_dir;
                 RECT r2{ scale_dpi(20, dpi), qy + qr_box + scale_dpi(12, dpi),
                          cw - scale_dpi(20, dpi), scale_dpi(394, dpi) };
@@ -792,7 +792,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(st->edit_dir, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
 
             const wchar_t* ctrl_theme = pal.dark ? L"DarkMode_Explorer" : L"Explorer";
-            HWND btn_browse = CreateWindowExW(0, L"BUTTON", L"更改目录...",
+            HWND btn_browse = CreateWindowExW(0, L"BUTTON", L"更改...",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 pad + cw - scale_dpi(200, dpi), scale_dpi(37, dpi), scale_dpi(96, dpi), scale_dpi(30, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_DIR_BROWSE)), nullptr, nullptr);
@@ -807,20 +807,20 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetWindowTheme(btn_open, ctrl_theme, nullptr);
 
             // Section 2: Conflict Policy + Toggles
-            int lbl_w = scale_dpi(114, dpi);
+            int lbl_w = scale_dpi(84, dpi);
             st->combo_conflict = CreateWindowExW(0, L"COMBOBOX", L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
                 pad + lbl_w, scale_dpi(82, dpi), cw - lbl_w, scale_dpi(160, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_CONFLICT)), nullptr, nullptr);
             SendMessageW(st->combo_conflict, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
-            SendMessageW(st->combo_conflict, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自动重命名（默认，例如 file (1).ext，绝不覆盖旧文件）"));
-            SendMessageW(st->combo_conflict, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"覆盖同名文件（同名文件夹合并进入，覆盖内部同名文件）"));
-            SendMessageW(st->combo_conflict, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"跳过同名文件（保留本地原文件，不重复传输）"));
+            SendMessageW(st->combo_conflict, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自动重命名（如 file (1).ext）"));
+            SendMessageW(st->combo_conflict, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"覆盖已有文件"));
+            SendMessageW(st->combo_conflict, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"跳过已有文件"));
             SendMessageW(st->combo_conflict, CB_SETCURSEL, static_cast<WPARAM>(get_conflict_policy()), 0);
             SetWindowTheme(st->combo_conflict, pal.dark ? L"DarkMode_CFD" : L"Explorer", nullptr);
 
             st->chk_auto_recv = CreateWindowExW(0, L"BUTTON",
-                L"启动时自动开启本机接收（允许手机 MT 管理器随时扫描发现本机）",
+                L"启动时自动开启接收",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                 pad, scale_dpi(120, dpi), cw, scale_dpi(24, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_AUTO_RECV)), nullptr, nullptr);
@@ -829,7 +829,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (pal.dark) SetWindowTheme(st->chk_auto_recv, L"", L"");
 
             st->chk_takeover = CreateWindowExW(0, L"BUTTON",
-                L"资源管理器右键由程序直接动态接管（弹出实时扫描快传浮窗）",
+                L"右键菜单使用快传浮窗",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                 pad, scale_dpi(148, dpi), cw, scale_dpi(24, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_TAKEOVER)), nullptr, nullptr);
@@ -838,7 +838,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (pal.dark) SetWindowTheme(st->chk_takeover, L"", L"");
 
             st->chk_autostart = CreateWindowExW(0, L"BUTTON",
-                L"开机自动启动并静默驻留系统托盘（随时接收与右键快传）",
+                L"开机自启动并最小化到托盘",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                 pad, scale_dpi(176, dpi), cw, scale_dpi(24, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_AUTOSTART)), nullptr, nullptr);
@@ -877,23 +877,23 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int btn_y = scale_dpi(470, dpi);
             int btn_h = scale_dpi(32, dpi);
 
-            HWND btn_add = CreateWindowExW(0, L"BUTTON", L"+ 添加在线设备",
+            HWND btn_add = CreateWindowExW(0, L"BUTTON", L"添加在线设备",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                pad, btn_y, scale_dpi(124, dpi), btn_h,
+                pad, btn_y, scale_dpi(116, dpi), btn_h,
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_WL_ADD_PEER)), nullptr, nullptr);
             SendMessageW(btn_add, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SetWindowTheme(btn_add, ctrl_theme, nullptr);
 
             st->btn_del = CreateWindowExW(0, L"BUTTON", L"删除选中",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                pad + scale_dpi(132, dpi), btn_y, scale_dpi(96, dpi), btn_h,
+                pad + scale_dpi(124, dpi), btn_y, scale_dpi(90, dpi), btn_h,
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_WL_DELETE)), nullptr, nullptr);
             SendMessageW(st->btn_del, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SetWindowTheme(st->btn_del, ctrl_theme, nullptr);
 
-            st->btn_clear = CreateWindowExW(0, L"BUTTON", L"清空全部",
+            st->btn_clear = CreateWindowExW(0, L"BUTTON", L"清空",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                pad + scale_dpi(236, dpi), btn_y, scale_dpi(96, dpi), btn_h,
+                pad + scale_dpi(222, dpi), btn_y, scale_dpi(76, dpi), btn_h,
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_WL_CLEAR)), nullptr, nullptr);
             SendMessageW(st->btn_clear, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SetWindowTheme(st->btn_clear, ctrl_theme, nullptr);
@@ -995,9 +995,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                     if (candidates.empty()) {
                         MessageBoxW(hwnd,
-                            L"当前没有可添加的新在线设备。\n\n提示：\n"
-                            L"• 可在手机向电脑发送文件时，勾选确认弹窗中的「永久信任此设备」自动加入白名单；\n"
-                            L"• 或先扫描发现局域网在线设备后，在此添加或右键设备卡片加入白名单。",
+                            L"当前没有可添加的新在线设备。\n\n可在接收确认弹窗中勾选「以后自动接收此设备」，或先扫描设备后再添加。",
                             L"添加白名单设备", MB_ICONINFORMATION);
                         return 0;
                     }
@@ -1024,7 +1022,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case IDC_SET_WL_CLEAR:
                     if (!st->whitelist.empty()) {
                         int ans = MessageBoxW(hwnd,
-                            L"确定要清空全部永久接收白名单设备吗？\n清空后，这些设备再次向本机发送文件时需要重新确认。",
+                            L"确定清空全部白名单设备吗？",
                             L"确认清空", MB_YESNO | MB_ICONWARNING);
                         if (ans == IDYES) {
                             clear_whitelist();
@@ -1074,20 +1072,19 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 RECT ri1{ pad, scale_dpi(12, dpi), pad + scale_dpi(18, dpi), scale_dpi(34, dpi) };
                 cv.draw_icon(icons::FolderOpen, ri1, scale_dpi_f(14.0f, dpi), pal.accent);
                 RECT r1{ ri1.right + scale_dpi(6, dpi), scale_dpi(12, dpi), cw - pad, scale_dpi(34, dpi) };
-                cv.draw_text(L"接收文件保存目录", r1, scale_dpi_f(13.0f, dpi), pal.text_primary, true);
+                cv.draw_text(L"保存目录", r1, scale_dpi_f(13.0f, dpi), pal.text_primary, true);
 
                 cv.draw_line((float)pad, (float)scale_dpi(74, dpi), (float)(cw - pad), (float)scale_dpi(74, dpi), pal.border, 1.0f);
 
-                RECT r_cf{ pad, scale_dpi(84, dpi), pad + scale_dpi(110, dpi), scale_dpi(110, dpi) };
-                cv.draw_text(L"同名文件处理：", r_cf, scale_dpi_f(12.5f, dpi), pal.text_primary, false);
+                RECT r_cf{ pad, scale_dpi(84, dpi), pad + scale_dpi(80, dpi), scale_dpi(110, dpi) };
+                cv.draw_text(L"同名文件：", r_cf, scale_dpi_f(12.5f, dpi), pal.text_primary, false);
 
                 cv.draw_line((float)pad, (float)scale_dpi(206, dpi), (float)(cw - pad), (float)scale_dpi(206, dpi), pal.border, 1.0f);
 
                 RECT ri2{ pad, scale_dpi(214, dpi), pad + scale_dpi(18, dpi), scale_dpi(236, dpi) };
                 cv.draw_icon(icons::Shield, ri2, scale_dpi_f(14.0f, dpi), pal.success);
                 RECT r2{ ri2.right + scale_dpi(6, dpi), scale_dpi(214, dpi), cw - pad, scale_dpi(236, dpi) };
-                std::wstring wl_hdr = L"永久接收白名单（" + std::to_wstring(st->whitelist.size()) +
-                                      L" 台设备 · 自动接收，免弹窗确认）";
+                std::wstring wl_hdr = L"白名单设备 (" + std::to_wstring(st->whitelist.size()) + L")";
                 cv.draw_text(wl_hdr, r2, scale_dpi_f(13.0f, dpi), pal.text_primary, true);
             }
             cv.end_and_blit();
@@ -1151,7 +1148,7 @@ bool show_incoming_offer_dialog(HWND owner,
     int dpi = get_window_dpi(owner);
     HWND hwnd = CreateWindowExW(
         WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
-        L"MTQT_OfferConfirmDlg", L"MT 文件快传 - 确认接收",
+        L"MTQT_OfferConfirmDlg", L"确认接收 - MT 文件快传",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         CW_USEDEFAULT, CW_USEDEFAULT, scale_dpi(480, dpi), scale_dpi(362, dpi),
         owner, nullptr, GetModuleHandleW(nullptr), &st);
@@ -1188,7 +1185,7 @@ void show_settings_dialog(HWND owner, const SettingsDialogCallbacks& callbacks) 
     int dpi = get_window_dpi(owner);
     HWND hwnd = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
-        L"MTQT_SettingsDlg", L"设置与白名单管理 - MT 文件快传",
+        L"MTQT_SettingsDlg", L"设置 - MT 文件快传",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         CW_USEDEFAULT, CW_USEDEFAULT, scale_dpi(616, dpi), scale_dpi(558, dpi),
         owner, nullptr, GetModuleHandleW(nullptr), &st);
@@ -1236,7 +1233,7 @@ void show_receive_qr_dialog(HWND owner,
     int dpi = get_window_dpi(owner);
     HWND hwnd = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
-        L"MTQT_RecvQrDlg", L"本机接收二维码 - MT 文件快传",
+        L"MTQT_RecvQrDlg", L"接收二维码 - MT 文件快传",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         CW_USEDEFAULT, CW_USEDEFAULT, scale_dpi(400, dpi), scale_dpi(486, dpi),
         owner, nullptr, GetModuleHandleW(nullptr), &st);
