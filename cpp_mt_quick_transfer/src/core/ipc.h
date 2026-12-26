@@ -38,14 +38,16 @@ bool get_direct_takeover_mode();
 void set_direct_takeover_mode(bool enabled);
 
 // Persistent receiver settings (HKCU\Software\MTQuickTransfer)
-std::wstring get_default_save_dir();
-std::wstring get_save_dir();
-void         set_save_dir(const std::wstring& dir);
-bool         get_auto_receive_enabled();
-void         set_auto_receive_enabled(bool enabled);
-bool         get_autostart_enabled();
-bool         set_autostart_enabled(bool enabled);
-void         promote_windows11_tray_icon();
+std::wstring   get_default_save_dir();
+std::wstring   get_save_dir();
+void           set_save_dir(const std::wstring& dir);
+ConflictPolicy get_conflict_policy();
+void           set_conflict_policy(ConflictPolicy policy);
+bool           get_auto_receive_enabled();
+void           set_auto_receive_enabled(bool enabled);
+bool           get_autostart_enabled();
+bool           set_autostart_enabled(bool enabled);
+void           promote_windows11_tray_icon();
 
 // Permanent receive whitelist (%LOCALAPPDATA%\MTQuickTransfer\whitelist.tsv)
 struct WhitelistedDevice {

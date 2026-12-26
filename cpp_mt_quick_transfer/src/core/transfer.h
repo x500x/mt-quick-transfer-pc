@@ -37,6 +37,7 @@ struct ReceiveResult {
     std::vector<std::wstring> saved_top_paths;
     std::string              received_text;
     int64_t                  bytes_transferred = 0;
+    int32_t                  skipped_count = 0;
     double                   elapsed_seconds = 0.0;
 };
 
@@ -120,8 +121,10 @@ public:
     void set_on_progress(ProgressCallback cb) { on_progress_ = std::move(cb); }
     void set_on_complete(CompleteCallback cb) { on_complete_ = std::move(cb); }
 
-    void         set_save_dir(const std::wstring& dir);
-    std::wstring save_dir() const;
+    void           set_save_dir(const std::wstring& dir);
+    std::wstring   save_dir() const;
+    void           set_conflict_policy(ConflictPolicy policy) { conflict_policy_.store(static_cast<int>(policy)); }
+    ConflictPolicy conflict_policy() const { return static_cast<ConflictPolicy>(conflict_policy_.load()); }
 
     uint16_t    start(std::string* err = nullptr);
     void        stop();
@@ -144,6 +147,7 @@ private:
     std::shared_ptr<TransferIdentity>      identity_;
     mutable std::mutex                     save_dir_mtx_;
     std::wstring                           save_dir_;
+    std::atomic<int>                       conflict_policy_{ static_cast<int>(ConflictPolicy::AutoRename) };
     std::string                            device_name_;
     std::string                            device_type_;
     uint16_t                               req_port_ = 0;

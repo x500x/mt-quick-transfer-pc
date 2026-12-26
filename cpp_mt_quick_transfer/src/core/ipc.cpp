@@ -166,6 +166,25 @@ void set_save_dir(const std::wstring& dir) {
     reg_set_sz(HKEY_CURRENT_USER, REG_APP_SUBKEY, L"SaveDir", clean);
 }
 
+ConflictPolicy get_conflict_policy() {
+    DWORD val = 0;
+    DWORD cb = sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER, REG_APP_SUBKEY, L"ConflictPolicy",
+                     RRF_RT_REG_DWORD, nullptr, &val, &cb) == ERROR_SUCCESS) {
+        if (val <= 2) return static_cast<ConflictPolicy>(val);
+    }
+    return ConflictPolicy::AutoRename;
+}
+
+void set_conflict_policy(ConflictPolicy policy) {
+    HKEY hk = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_APP_SUBKEY, 0, nullptr, 0, KEY_WRITE, nullptr, &hk, nullptr) == ERROR_SUCCESS) {
+        DWORD v = static_cast<DWORD>(policy);
+        RegSetValueExW(hk, L"ConflictPolicy", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), sizeof(v));
+        RegCloseKey(hk);
+    }
+}
+
 bool get_auto_receive_enabled() {
     DWORD val = 1;
     DWORD cb = sizeof(val);

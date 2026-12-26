@@ -172,16 +172,24 @@ int run_cli_mode(const std::vector<std::wstring>& args) {
         uint16_t port = 0;
         int max_transfers = 1;
         std::string name = "CppReceiver";
+        mtqt::ConflictPolicy conflict = mtqt::ConflictPolicy::AutoRename;
         for (size_t i = 2; i < args.size(); ++i) {
             if (args[i] == L"--out" && i + 1 < args.size()) save_dir = args[++i];
             else if (args[i] == L"--port" && i + 1 < args.size()) port = static_cast<uint16_t>(_wtoi(args[++i].c_str()));
             else if (args[i] == L"--count" && i + 1 < args.size()) max_transfers = _wtoi(args[++i].c_str());
             else if (args[i] == L"--name" && i + 1 < args.size()) name = mtqt::wide_to_utf8(args[++i]);
+            else if (args[i] == L"--conflict" && i + 1 < args.size()) {
+                std::wstring v = args[++i];
+                if (v == L"overwrite") conflict = mtqt::ConflictPolicy::Overwrite;
+                else if (v == L"skip") conflict = mtqt::ConflictPolicy::Skip;
+                else conflict = mtqt::ConflictPolicy::AutoRename;
+            }
         }
         std::string err;
         auto id = mtqt::TransferIdentity::generate_ephemeral(&err);
         if (!id) { fprintf(stderr, "ID err: %s\n", err.c_str()); return 2; }
         mtqt::QuickTransferReceiver rx(id, save_dir, name, "unknown", port, true, false);
+        rx.set_conflict_policy(conflict);
         std::atomic<int> done_count{ 0 };
         std::atomic<int> ok_count{ 0 };
         rx.set_on_offer([](const mtqt::TransferOffer& o) {
@@ -197,7 +205,8 @@ int run_cli_mode(const std::vector<std::wstring>& args) {
                 if (r.offer.is_text) {
                     printf("RECV_TEXT_OK len=%zu\n", r.received_text.size());
                 } else {
-                    printf("RECV_FILES_OK entries=%d bytes=%lld\n", r.offer.entry_count, static_cast<long long>(r.bytes_transferred));
+                    printf("RECV_FILES_OK entries=%d bytes=%lld skipped=%d\n",
+                           r.offer.entry_count, static_cast<long long>(r.bytes_transferred), r.skipped_count);
                 }
             } else {
                 fprintf(stderr, "RECV_FAIL: %s\n", r.error.c_str());

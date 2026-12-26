@@ -654,6 +654,7 @@ constexpr int IDC_SET_DIR_OPEN     = 603;
 constexpr int IDC_SET_AUTO_RECV    = 604;
 constexpr int IDC_SET_TAKEOVER     = 605;
 constexpr int IDC_SET_AUTOSTART    = 610;
+constexpr int IDC_SET_CONFLICT     = 611;
 constexpr int IDC_SET_WL_LIST      = 606;
 constexpr int IDC_SET_WL_ADD_PEER  = 607;
 constexpr int IDC_SET_WL_DELETE    = 608;
@@ -664,6 +665,7 @@ struct SettingsDlgState {
     std::wstring                   save_dir;
     std::vector<WhitelistedDevice> whitelist;
     HWND                           edit_dir = nullptr;
+    HWND                           combo_conflict = nullptr;
     HWND                           chk_auto_recv = nullptr;
     HWND                           chk_takeover = nullptr;
     HWND                           chk_autostart = nullptr;
@@ -804,11 +806,23 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(btn_open, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SetWindowTheme(btn_open, ctrl_theme, nullptr);
 
-            // Section 2: Toggles
+            // Section 2: Conflict Policy + Toggles
+            int lbl_w = scale_dpi(114, dpi);
+            st->combo_conflict = CreateWindowExW(0, L"COMBOBOX", L"",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                pad + lbl_w, scale_dpi(82, dpi), cw - lbl_w, scale_dpi(160, dpi),
+                hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_CONFLICT)), nullptr, nullptr);
+            SendMessageW(st->combo_conflict, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
+            SendMessageW(st->combo_conflict, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"自动重命名（默认，例如 file (1).ext，绝不覆盖旧文件）"));
+            SendMessageW(st->combo_conflict, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"覆盖同名文件（同名文件夹合并进入，覆盖内部同名文件）"));
+            SendMessageW(st->combo_conflict, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"跳过同名文件（保留本地原文件，不重复传输）"));
+            SendMessageW(st->combo_conflict, CB_SETCURSEL, static_cast<WPARAM>(get_conflict_policy()), 0);
+            SetWindowTheme(st->combo_conflict, pal.dark ? L"DarkMode_CFD" : L"Explorer", nullptr);
+
             st->chk_auto_recv = CreateWindowExW(0, L"BUTTON",
                 L"启动时自动开启本机接收（允许手机 MT 管理器随时扫描发现本机）",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                pad, scale_dpi(82, dpi), cw, scale_dpi(24, dpi),
+                pad, scale_dpi(120, dpi), cw, scale_dpi(24, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_AUTO_RECV)), nullptr, nullptr);
             SendMessageW(st->chk_auto_recv, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SendMessageW(st->chk_auto_recv, BM_SETCHECK, get_auto_receive_enabled() ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -817,7 +831,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->chk_takeover = CreateWindowExW(0, L"BUTTON",
                 L"资源管理器右键由程序直接动态接管（弹出实时扫描快传浮窗）",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                pad, scale_dpi(110, dpi), cw, scale_dpi(24, dpi),
+                pad, scale_dpi(148, dpi), cw, scale_dpi(24, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_TAKEOVER)), nullptr, nullptr);
             SendMessageW(st->chk_takeover, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SendMessageW(st->chk_takeover, BM_SETCHECK, get_direct_takeover_mode() ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -826,7 +840,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->chk_autostart = CreateWindowExW(0, L"BUTTON",
                 L"开机自动启动并静默驻留系统托盘（随时接收与右键快传）",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                pad, scale_dpi(138, dpi), cw, scale_dpi(24, dpi),
+                pad, scale_dpi(176, dpi), cw, scale_dpi(24, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_AUTOSTART)), nullptr, nullptr);
             SendMessageW(st->chk_autostart, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             SendMessageW(st->chk_autostart, BM_SETCHECK, get_autostart_enabled() ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -835,7 +849,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Section 3: Permanent Whitelist ListView
             st->list_wl = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS,
-                pad, scale_dpi(204, dpi), cw, scale_dpi(216, dpi),
+                pad, scale_dpi(242, dpi), cw, scale_dpi(216, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SET_WL_LIST)), nullptr, nullptr);
             SendMessageW(st->list_wl, WM_SETFONT, reinterpret_cast<WPARAM>(st->font_ui), TRUE);
             ListView_SetExtendedListViewStyle(st->list_wl, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES);
@@ -860,7 +874,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ListView_InsertColumn(st->list_wl, c, &col);
             }
 
-            int btn_y = scale_dpi(432, dpi);
+            int btn_y = scale_dpi(470, dpi);
             int btn_h = scale_dpi(32, dpi);
 
             HWND btn_add = CreateWindowExW(0, L"BUTTON", L"+ 添加在线设备",
@@ -894,6 +908,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             reload_settings_whitelist_view(st);
             return 0;
         }
+        case WM_CTLCOLORLISTBOX:
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN: {
@@ -902,7 +917,7 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 HDC hdc = reinterpret_cast<HDC>(wp);
                 HWND ctrl = reinterpret_cast<HWND>(lp);
                 SetTextColor(hdc, pal.text_primary);
-                if (ctrl == st->edit_dir) {
+                if (msg == WM_CTLCOLORLISTBOX || ctrl == st->edit_dir || ctrl == st->combo_conflict) {
                     SetBkColor(hdc, pal.surface);
                     return reinterpret_cast<LRESULT>(st->edit_brush);
                 }
@@ -942,6 +957,17 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     SHCreateDirectoryExW(nullptr, st->save_dir.c_str(), nullptr);
                     ShellExecuteW(hwnd, L"open", st->save_dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                     return 0;
+                case IDC_SET_CONFLICT: {
+                    if (HIWORD(wp) == CBN_SELCHANGE) {
+                        int sel = static_cast<int>(SendMessageW(st->combo_conflict, CB_GETCURSEL, 0, 0));
+                        if (sel >= 0 && sel <= 2) {
+                            auto pol = static_cast<ConflictPolicy>(sel);
+                            set_conflict_policy(pol);
+                            if (st->cb.on_conflict_policy_changed) st->cb.on_conflict_policy_changed(pol);
+                        }
+                    }
+                    return 0;
+                }
                 case IDC_SET_AUTO_RECV: {
                     bool en = SendMessageW(st->chk_auto_recv, BM_GETCHECK, 0, 0) == BST_CHECKED;
                     set_auto_receive_enabled(en);
@@ -1051,11 +1077,15 @@ LRESULT CALLBACK SettingsDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 cv.draw_text(L"接收文件保存目录", r1, scale_dpi_f(13.0f, dpi), pal.text_primary, true);
 
                 cv.draw_line((float)pad, (float)scale_dpi(74, dpi), (float)(cw - pad), (float)scale_dpi(74, dpi), pal.border, 1.0f);
-                cv.draw_line((float)pad, (float)scale_dpi(168, dpi), (float)(cw - pad), (float)scale_dpi(168, dpi), pal.border, 1.0f);
 
-                RECT ri2{ pad, scale_dpi(176, dpi), pad + scale_dpi(18, dpi), scale_dpi(198, dpi) };
+                RECT r_cf{ pad, scale_dpi(84, dpi), pad + scale_dpi(110, dpi), scale_dpi(110, dpi) };
+                cv.draw_text(L"同名文件处理：", r_cf, scale_dpi_f(12.5f, dpi), pal.text_primary, false);
+
+                cv.draw_line((float)pad, (float)scale_dpi(206, dpi), (float)(cw - pad), (float)scale_dpi(206, dpi), pal.border, 1.0f);
+
+                RECT ri2{ pad, scale_dpi(214, dpi), pad + scale_dpi(18, dpi), scale_dpi(236, dpi) };
                 cv.draw_icon(icons::Shield, ri2, scale_dpi_f(14.0f, dpi), pal.success);
-                RECT r2{ ri2.right + scale_dpi(6, dpi), scale_dpi(176, dpi), cw - pad, scale_dpi(198, dpi) };
+                RECT r2{ ri2.right + scale_dpi(6, dpi), scale_dpi(214, dpi), cw - pad, scale_dpi(236, dpi) };
                 std::wstring wl_hdr = L"永久接收白名单（" + std::to_wstring(st->whitelist.size()) +
                                       L" 台设备 · 自动接收，免弹窗确认）";
                 cv.draw_text(wl_hdr, r2, scale_dpi_f(13.0f, dpi), pal.text_primary, true);
@@ -1160,7 +1190,7 @@ void show_settings_dialog(HWND owner, const SettingsDialogCallbacks& callbacks) 
         WS_EX_DLGMODALFRAME,
         L"MTQT_SettingsDlg", L"设置与白名单管理 - MT 文件快传",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        CW_USEDEFAULT, CW_USEDEFAULT, scale_dpi(616, dpi), scale_dpi(520, dpi),
+        CW_USEDEFAULT, CW_USEDEFAULT, scale_dpi(616, dpi), scale_dpi(558, dpi),
         owner, nullptr, GetModuleHandleW(nullptr), &st);
     center_dialog(hwnd, owner);
     if (owner && IsWindow(owner)) EnableWindow(owner, FALSE);

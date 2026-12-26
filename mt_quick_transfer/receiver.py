@@ -51,23 +51,63 @@ class ReceiveResult:
     saved_paths: List[str] = dataclasses.field(default_factory=list)
     received_text: Optional[str] = None
     bytes_transferred: int = 0
+    skipped_count: int = 0
     elapsed_seconds: float = 0.0
 
 
-def _unique_top_level_path(base_dir: Path, name: str, is_dir: bool) -> Path:
-    """Resolve top-level naming collision like MT Manager: 'foo.txt' -> 'foo (1).txt'."""
-    candidate = base_dir / name
-    if not candidate.exists():
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def _sanitize_local_component(name: str) -> str:
+    """Sanitize Android/POSIX path components on Windows so illegal chars & DOS names succeed."""
+    if os.name != "nt":
+        return name
+    out = "".join("_" if (ord(c) < 0x20 or c in '<>:"/\\|?*') else c for c in name)
+    out = out.rstrip(" .")
+    if not out or out in (".", ".."):
+        return "_unnamed"
+    stem = out.split(".", 1)[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        out = "_" + out
+    return out
+
+
+def _norm_claim_key(path: Path) -> str:
+    s = str(path)
+    return s.casefold() if os.name == "nt" else s
+
+
+def _resolve_unique_dest_path(
+    parent_dir: Path,
+    safe_name: str,
+    is_dir: bool,
+    avoid_disk_existing: bool,
+    batch_claimed: set[str],
+) -> Path:
+    """Resolve naming collisions ('foo.txt' -> 'foo (1).txt') across same-batch siblings & disk."""
+    def is_taken(p: Path) -> bool:
+        if _norm_claim_key(p) in batch_claimed:
+            return True
+        if avoid_disk_existing and p.exists():
+            return True
+        return False
+
+    candidate = parent_dir / safe_name
+    if not is_taken(candidate):
         return candidate
-    dot = -1 if is_dir else name.rfind(".")
+    dot = -1 if is_dir else safe_name.rfind(".")
     idx = 1
     while True:
         if dot <= 0:
-            alt = f"{name} ({idx})"
+            alt = f"{safe_name} ({idx})"
         else:
-            alt = f"{name[:dot]} ({idx}){name[dot:]}"
-        candidate = base_dir / alt
-        if not candidate.exists():
+            alt = f"{safe_name[:dot]} ({idx}){safe_name[dot:]}"
+        candidate = parent_dir / alt
+        if not is_taken(candidate):
             return candidate
         idx += 1
 
@@ -87,8 +127,7 @@ class _ActiveFileWriter:
             if self.fh is None:
                 parent = Path(self.entry.local_path).parent
                 parent.mkdir(parents=True, exist_ok=True)
-                mode = "r+b" if Path(self.entry.local_path).exists() else "w+b"
-                self.fh = open(self.entry.local_path, mode)
+                self.fh = open(self.entry.local_path, "w+b")
             self.fh.seek(offset)
             self.fh.write(data)
             self.bytes_written += len(data)
@@ -127,6 +166,7 @@ class QuickTransferReceiver:
         device_type: str = "unknown",
         port: int = 0,
         bind_host: str = "0.0.0.0",
+        conflict_policy: str = "rename",
         enable_udp_discovery: bool = True,
         enable_mdns_discovery: bool = True,
         on_offer: Optional[Callable[[TransferOffer], bool]] = None,
@@ -139,6 +179,9 @@ class QuickTransferReceiver:
         self.save_dir = Path(save_dir).resolve()
         self.device_name = sanitize_device_name(device_name)
         self.device_type = normalize_device_type(device_type)
+        if conflict_policy not in ("rename", "overwrite", "skip"):
+            raise ValueError(f"Unsupported conflict_policy: {conflict_policy!r}")
+        self.conflict_policy = conflict_policy
         self._requested_port = port
         self._bind_host = bind_host
         self._enable_udp = enable_udp_discovery
@@ -436,9 +479,9 @@ class QuickTransferReceiver:
         try:
             entries = self._receive_manifest_and_files(conn, stream, offer)
         except Exception:
-            # Cleanup incomplete files just like MT Manager (Ll/ۛۢܰ;->ܺ)
+            # Cleanup incomplete files just like MT Manager (never delete skipped pre-existing files!)
             for e in entries:
-                if not e.is_dir and not e.completed and e.local_path:
+                if not e.is_dir and not e.completed and not e.skipped and e.local_path:
                     try:
                         p = Path(e.local_path)
                         if p.is_file():
@@ -452,11 +495,14 @@ class QuickTransferReceiver:
         stream.flush()
 
         saved_top = [e.local_path for e in entries if "/" not in e.rel_path]
+        written_bytes = sum(e.size for e in entries if not e.is_dir and not e.skipped)
+        skipped_files = sum(1 for e in entries if not e.is_dir and e.skipped)
         return ReceiveResult(
             offer=offer,
             accepted=True,
             saved_paths=saved_top,
-            bytes_transferred=total_bytes,
+            bytes_transferred=written_bytes,
+            skipped_count=skipped_files,
             elapsed_seconds=time.monotonic() - t0,
         )
 
@@ -467,8 +513,10 @@ class QuickTransferReceiver:
         offer: TransferOffer,
     ) -> List[ManifestEntry]:
         self.save_dir.mkdir(parents=True, exist_ok=True)
+        policy = self.conflict_policy
         entries: List[ManifestEntry] = []
         entries_by_path: Dict[str, ManifestEntry] = {}
+        batch_claimed: set[str] = set()
         accumulated_bytes = 0
 
         # Phase A: Manifest loop
@@ -485,14 +533,58 @@ class QuickTransferReceiver:
                 raise IOError("Duplicate manifest path")
 
             slash = rel_path.rfind("/")
+            parent_skipped = False
             if slash < 0:
-                dst = _unique_top_level_path(self.save_dir, rel_path, is_dir=is_dir)
+                parent_dir = self.save_dir
+                safe_name = _sanitize_local_component(rel_path)
             else:
                 parent_rel = rel_path[:slash]
                 parent_entry = entries_by_path.get(parent_rel)
                 if parent_entry is None or not parent_entry.is_dir or not parent_entry.completed:
                     raise IOError("Missing parent directory")
-                dst = Path(parent_entry.local_path) / rel_path[slash + 1 :]
+                parent_dir = Path(parent_entry.local_path)
+                safe_name = _sanitize_local_component(rel_path[slash + 1 :])
+                parent_skipped = parent_entry.skipped
+
+            skipped = False
+            completed = False
+            if parent_skipped:
+                dst = parent_dir / safe_name
+                skipped = True
+                completed = True
+            else:
+                cand = parent_dir / safe_name
+                in_batch_collision = _norm_claim_key(cand) in batch_claimed
+                if policy == "rename":
+                    dst = _resolve_unique_dest_path(parent_dir, safe_name, is_dir, True, batch_claimed)
+                elif policy == "overwrite":
+                    dst = (
+                        _resolve_unique_dest_path(parent_dir, safe_name, is_dir, False, batch_claimed)
+                        if in_batch_collision
+                        else cand
+                    )
+                    if dst.exists():
+                        existing_is_dir = dst.is_dir()
+                        if is_dir and not existing_is_dir:
+                            try:
+                                dst.unlink()
+                            except OSError:
+                                dst = _resolve_unique_dest_path(parent_dir, safe_name, True, True, batch_claimed)
+                        elif not is_dir and existing_is_dir:
+                            dst = _resolve_unique_dest_path(parent_dir, safe_name, False, True, batch_claimed)
+                else:  # "skip"
+                    dst = (
+                        _resolve_unique_dest_path(parent_dir, safe_name, is_dir, False, batch_claimed)
+                        if in_batch_collision
+                        else cand
+                    )
+                    if dst.exists():
+                        if is_dir and dst.is_dir():
+                            pass  # Merge into existing directory; evaluate children individually
+                        else:
+                            skipped = True
+                            completed = True
+                batch_claimed.add(_norm_claim_key(dst))
 
             entry = ManifestEntry(
                 ordinal=ordinal,
@@ -501,26 +593,28 @@ class QuickTransferReceiver:
                 size=size,
                 last_modified_ms=last_mod_ms,
                 local_path=str(dst),
-                completed=False,
+                completed=completed,
+                skipped=skipped,
             )
 
-            if is_dir:
-                dst.mkdir(parents=True, exist_ok=True)
-                entry.completed = True
-            else:
-                # Touch top-level files (to reserve unique name) and 0-byte files immediately
-                if slash < 0 or size == 0:
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    with open(dst, "wb"):
-                        pass
-                if size == 0:
+            if not entry.skipped:
+                if is_dir:
+                    dst.mkdir(parents=True, exist_ok=True)
                     entry.completed = True
-                    if last_mod_ms > 0:
-                        try:
-                            ts = last_mod_ms / 1000.0
-                            os.utime(dst, (ts, ts))
-                        except OSError:
+                else:
+                    should_touch_now = (size == 0) or (slash < 0 and policy == "rename")
+                    if should_touch_now:
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        with open(dst, "wb"):
                             pass
+                    if size == 0:
+                        entry.completed = True
+                        if last_mod_ms > 0:
+                            try:
+                                ts = last_mod_ms / 1000.0
+                                os.utime(dst, (ts, ts))
+                            except OSError:
+                                pass
 
             entries.append(entry)
             entries_by_path[rel_path] = entry
@@ -548,11 +642,15 @@ class QuickTransferReceiver:
         offer: TransferOffer,
         entries: List[ManifestEntry],
     ) -> None:
-        # Build work queue of (entry, offset, length) chunks for all non-empty files
+        # Build work queue of (entry, offset, length) chunks for all non-empty non-skipped files
         chunk_queue: Deque[Tuple[ManifestEntry, int, int]] = collections.deque()
         writers: Dict[int, _ActiveFileWriter] = {}
+        skipped_bytes = 0
         for e in entries:
             if e.is_dir or e.size == 0:
+                continue
+            if e.skipped:
+                skipped_bytes += e.size
                 continue
             writers[e.ordinal] = _ActiveFileWriter(e)
             if e.size <= SMALL_FILE_THRESHOLD:
@@ -571,7 +669,7 @@ class QuickTransferReceiver:
         seen_lanes = [False] * NUM_DATA_LANES
         seen_lanes_lock = threading.Lock()
         progress_lock = threading.Lock()
-        bytes_done = [0]
+        bytes_done = [skipped_bytes]
         abort_event = threading.Event()
         first_error: List[Optional[Exception]] = [None]
         open_conns: List[TLSConnection] = []
@@ -710,7 +808,12 @@ class QuickTransferReceiver:
             if not all(e.completed for e in entries):
                 raise IOError("Incomplete transfer files")
 
-            # All files received & confirmed -> write -1 sentinel on control channel
+            # Confirm skipped non-empty files so MT Manager / Python / C++ senders mark them complete cleanly
+            for e in entries:
+                if not e.is_dir and e.size > 0 and e.skipped:
+                    ctrl_stream.write_int(e.ordinal)
+
+            # All files received/skipped & confirmed -> write -1 sentinel on control channel
             ctrl_stream.write_int(-1)
             ctrl_stream.flush()
         finally:

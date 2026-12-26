@@ -450,11 +450,23 @@ void MainWindow::show_tray_menu() {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
     // Quick settings & receive tools right at the top!
-    AppendMenuW(m, MF_STRING, IDM_TRAY_SETTINGS, L"⚙ 保存目录与白名单设置...");
+    AppendMenuW(m, MF_STRING, IDM_TRAY_SETTINGS, L"⚙ 保存目录、同名策略与白名单设置...");
     AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN_SAVEDIR, L"📂 打开接收文件保存目录");
     if (recv_on) {
         AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW_QR, L"📱 查看本机接收二维码");
     }
+    ConflictPolicy cur_pol = get_conflict_policy();
+    HMENU sub_conflict = CreatePopupMenu();
+    AppendMenuW(sub_conflict, MF_STRING | (cur_pol == ConflictPolicy::AutoRename ? MF_CHECKED : 0),
+                IDM_TRAY_CONFLICT_RENAME, L"自动重命名（默认，例如 file (1).ext）");
+    AppendMenuW(sub_conflict, MF_STRING | (cur_pol == ConflictPolicy::Overwrite ? MF_CHECKED : 0),
+                IDM_TRAY_CONFLICT_OVERWRITE, L"覆盖已存在的同名文件");
+    AppendMenuW(sub_conflict, MF_STRING | (cur_pol == ConflictPolicy::Skip ? MF_CHECKED : 0),
+                IDM_TRAY_CONFLICT_SKIP, L"跳过已存在的同名文件");
+    std::wstring pol_name = (cur_pol == ConflictPolicy::Overwrite) ? L"覆盖" :
+                            (cur_pol == ConflictPolicy::Skip)      ? L"跳过" : L"自动重命名";
+    std::wstring pol_lbl = L"📄 同名文件处理 (" + pol_name + L")";
+    AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(sub_conflict), pol_lbl.c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 
     // Online peers submenu (click any device to toggle permanent whitelist!)
@@ -558,6 +570,20 @@ void MainWindow::show_tray_menu() {
         case IDM_TRAY_SETTINGS:
             on_open_settings();
             break;
+        case IDM_TRAY_CONFLICT_RENAME:
+        case IDM_TRAY_CONFLICT_OVERWRITE:
+        case IDM_TRAY_CONFLICT_SKIP: {
+            ConflictPolicy pol = (cmd == IDM_TRAY_CONFLICT_OVERWRITE) ? ConflictPolicy::Overwrite :
+                                 (cmd == IDM_TRAY_CONFLICT_SKIP)      ? ConflictPolicy::Skip :
+                                                                        ConflictPolicy::AutoRename;
+            set_conflict_policy(pol);
+            if (receiver_) receiver_->set_conflict_policy(pol);
+            status_text_ = std::string("同名文件策略已切换为「") +
+                           (pol == ConflictPolicy::Overwrite ? "覆盖同名文件" :
+                            pol == ConflictPolicy::Skip      ? "跳过同名文件" : "自动重命名") + "」";
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
+        }
         case IDM_TRAY_SHELL:
             on_toggle_shell_extension();
             break;
@@ -790,6 +816,7 @@ bool MainWindow::start_receiver(bool show_qr_after) {
 
     receiver_ = std::make_unique<QuickTransferReceiver>(
         identity_, save_dir_, device_name_, "unknown", 0, true, true);
+    receiver_->set_conflict_policy(get_conflict_policy());
 
     receiver_->set_on_offer([this](const TransferOffer& offer) -> bool {
         // Permanent Whitelist: auto-accept immediately without blocking dialog!
@@ -908,6 +935,13 @@ void MainWindow::on_open_settings() {
         save_dir_ = new_dir;
         if (receiver_) receiver_->set_save_dir(new_dir);
         status_text_ = "已更改接收保存目录: " + wide_to_utf8(new_dir);
+        if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
+    };
+    cb.on_conflict_policy_changed = [this](ConflictPolicy pol) {
+        if (receiver_) receiver_->set_conflict_policy(pol);
+        status_text_ = std::string("同名文件策略已更改为「") +
+                       (pol == ConflictPolicy::Overwrite ? "覆盖同名文件" :
+                        pol == ConflictPolicy::Skip      ? "跳过同名文件" : "自动重命名") + "」";
         if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
     };
     cb.on_auto_receive_changed = [this](bool en) {
@@ -1893,16 +1927,23 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                                 L"接收文本完成", MB_ICONINFORMATION | extra_mb);
                         }
                     } else {
+                        std::string skip_note = (res->skipped_count > 0)
+                            ? ("，跳过 " + std::to_string(res->skipped_count) + " 个同名文件")
+                            : "";
+                        std::wstring wskip_note = (res->skipped_count > 0)
+                            ? (L"（跳过 " + std::to_wstring(res->skipped_count) + L" 个同名文件）")
+                            : L"";
                         status_text_ = std::string(was_auto ? "✔ [白名单自动接收] " : "✔ ") +
-                                       "已接收 " + std::to_string(res->offer.entry_count) + " 项文件 -> " +
-                                       wide_to_utf8(save_dir_);
+                                       "已接收 " + std::to_string(res->offer.entry_count) + " 项" + skip_note +
+                                       " -> " + wide_to_utf8(save_dir_);
                         if (was_auto) {
                             show_tray_balloon(L"MT 文件快传 - 白名单自动接收完成",
-                                              L"已自动保存来自「" + utf8_to_wide(res->offer.sender_name) + L"」的 " +
-                                              std::to_wstring(res->offer.entry_count) + L" 项文件到:\n" + save_dir_);
+                                              L"已自动处理来自「" + utf8_to_wide(res->offer.sender_name) + L"」的 " +
+                                              std::to_wstring(res->offer.entry_count) + L" 项" + wskip_note +
+                                              L"\n保存目录: " + save_dir_);
                         } else {
                             int ans = MessageBoxW(msg_owner,
-                                (L"✔ 文件接收完成！\n来源: " + utf8_to_wide(res->offer.sender_name) +
+                                (L"✔ 文件接收完成！" + wskip_note + L"\n来源: " + utf8_to_wide(res->offer.sender_name) +
                                  L"\n保存位置: " + save_dir_ + L"\n\n是否立即在文件资源管理器中打开目录？").c_str(),
                                 L"接收完成", MB_YESNO | MB_ICONINFORMATION | extra_mb);
                             if (ans == IDYES) {

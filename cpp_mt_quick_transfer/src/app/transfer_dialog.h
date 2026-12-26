@@ -47,6 +47,7 @@ void show_receive_qr_dialog(HWND owner,
 
 struct SettingsDialogCallbacks {
     std::function<void(const std::wstring& new_save_dir)> on_save_dir_changed;
+    std::function<void(ConflictPolicy policy)>            on_conflict_policy_changed;
     std::function<void(bool auto_receive)>                on_auto_receive_changed;
     std::function<void(bool direct_takeover)>             on_direct_takeover_changed;
     std::function<void()>                                 on_whitelist_changed;

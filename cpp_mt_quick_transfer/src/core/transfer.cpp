@@ -151,18 +151,44 @@ static std::wstring sanitize_win_component(const std::wstring& raw) {
     return s;
 }
 
-static fs::path unique_dest_top_path(const fs::path& base_dir, const std::wstring& name, bool is_dir) {
-    fs::path cand = base_dir / name;
+static std::wstring lower_win_path(const std::wstring& s) {
+    if (s.empty()) return {};
+    int needed = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE,
+                               s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr, 0);
+    if (needed <= 0) {
+        std::wstring out = s;
+        for (wchar_t& c : out) {
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        }
+        return out;
+    }
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE,
+                  s.c_str(), static_cast<int>(s.size()), out.data(), needed, nullptr, nullptr, 0);
+    return out;
+}
+
+static fs::path resolve_unique_dest_path(const fs::path& parent_dir,
+                                         const std::wstring& safe_name,
+                                         bool is_dir,
+                                         bool avoid_disk_existing,
+                                         const std::set<std::wstring>& batch_claimed) {
     std::error_code ec;
-    if (!fs::exists(cand, ec)) return cand;
-    size_t dot = is_dir ? std::wstring::npos : name.rfind(L'.');
+    auto is_taken = [&](const fs::path& p) {
+        if (batch_claimed.count(lower_win_path(p.wstring())) > 0) return true;
+        if (avoid_disk_existing && fs::exists(p, ec)) return true;
+        return false;
+    };
+    fs::path cand = parent_dir / safe_name;
+    if (!is_taken(cand)) return cand;
+    size_t dot = is_dir ? std::wstring::npos : safe_name.rfind(L'.');
     int idx = 1;
     while (true) {
         std::wstring alt = (dot == std::wstring::npos || dot == 0)
-            ? (name + L" (" + std::to_wstring(idx) + L")")
-            : (name.substr(0, dot) + L" (" + std::to_wstring(idx) + L")" + name.substr(dot));
-        cand = base_dir / alt;
-        if (!fs::exists(cand, ec)) return cand;
+            ? (safe_name + L" (" + std::to_wstring(idx) + L")")
+            : (safe_name.substr(0, dot) + L" (" + std::to_wstring(idx) + L")" + safe_name.substr(dot));
+        cand = parent_dir / alt;
+        if (!is_taken(cand)) return cand;
         ++idx;
     }
 }
@@ -1183,10 +1209,10 @@ ReceiveResult QuickTransferReceiver::handle_transfer(SchannelSocket& conn, DataS
     // File mode (MTQ5)
     std::vector<ManifestEntry> entries;
     if (!receive_manifest_and_files(conn, stream, offer, entries, res.error)) {
-        // Remove incomplete received files
+        // Remove incomplete received files (never touch skipped pre-existing files!)
         std::error_code ec;
         for (const auto& e : entries) {
-            if (!e.is_dir && !e.completed && !e.local_path.empty()) {
+            if (!e.is_dir && !e.completed && !e.skipped && !e.local_path.empty()) {
                 fs::remove(e.local_path, ec);
             }
         }
@@ -1196,12 +1222,19 @@ ReceiveResult QuickTransferReceiver::handle_transfer(SchannelSocket& conn, DataS
     stream.write_bool(true);
     stream.flush();
 
+    int64_t written_bytes = 0;
+    int32_t skipped_files = 0;
     for (const auto& e : entries) {
         if (e.rel_path.find('/') == std::string::npos) {
             res.saved_top_paths.push_back(e.local_path);
         }
+        if (!e.is_dir) {
+            if (e.skipped) ++skipped_files;
+            else written_bytes += e.size;
+        }
     }
-    res.bytes_transferred = offer.total_bytes;
+    res.bytes_transferred = written_bytes;
+    res.skipped_count = skipped_files;
     res.ok = true;
     res.elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return res;
@@ -1212,11 +1245,13 @@ bool QuickTransferReceiver::receive_manifest_and_files(SchannelSocket& ctrl_conn
                                                        std::vector<ManifestEntry>& entries,
                                                        std::string& out_err) {
     std::wstring cur_save_dir = save_dir();
+    ConflictPolicy policy = conflict_policy();
     std::error_code ec;
     fs::create_directories(cur_save_dir, ec);
     entries.clear();
     entries.reserve((size_t)offer.entry_count);
     std::map<std::string, size_t> by_path;
+    std::set<std::wstring> batch_claimed; // Case-insensitive Windows paths claimed within this transfer batch
     int64_t acc = 0;
 
     for (int32_t ord = 0; ord < offer.entry_count; ++ord) {
@@ -1238,10 +1273,13 @@ bool QuickTransferReceiver::receive_manifest_and_files(SchannelSocket& ctrl_conn
         }
 
         size_t slash = e.rel_path.rfind('/');
-        fs::path dst;
+        fs::path parent_dir;
+        std::wstring safe_name;
+        bool parent_skipped = false;
+
         if (slash == std::string::npos) {
-            std::wstring safe_top = sanitize_win_component(utf8_to_wide(e.rel_path));
-            dst = unique_dest_top_path(fs::path(cur_save_dir), safe_top, e.is_dir);
+            parent_dir = fs::path(cur_save_dir);
+            safe_name = sanitize_win_component(utf8_to_wide(e.rel_path));
         } else {
             std::string parentRel = e.rel_path.substr(0, slash);
             auto it = by_path.find(parentRel);
@@ -1249,24 +1287,84 @@ bool QuickTransferReceiver::receive_manifest_and_files(SchannelSocket& ctrl_conn
                 out_err = "Missing parent directory";
                 return false;
             }
-            std::wstring safe_leaf = sanitize_win_component(utf8_to_wide(e.rel_path.substr(slash + 1)));
-            dst = fs::path(entries[it->second].local_path) / safe_leaf;
+            parent_dir = fs::path(entries[it->second].local_path);
+            safe_name = sanitize_win_component(utf8_to_wide(e.rel_path.substr(slash + 1)));
+            parent_skipped = entries[it->second].skipped;
         }
-        e.local_path = dst.wstring();
 
-        if (e.is_dir) {
-            fs::create_directories(dst, ec);
+        fs::path dst;
+        if (parent_skipped) {
+            dst = parent_dir / safe_name;
+            e.skipped = true;
             e.completed = true;
         } else {
-            if (slash == std::string::npos || e.size == 0) {
-                fs::create_directories(dst.parent_path(), ec);
-                HANDLE hf = CreateFileW(e.local_path.c_str(), GENERIC_WRITE, 0, nullptr,
-                                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (hf != INVALID_HANDLE_VALUE) CloseHandle(hf);
+            fs::path cand = parent_dir / safe_name;
+            bool in_batch_collision = batch_claimed.count(lower_win_path(cand.wstring())) > 0;
+
+            if (policy == ConflictPolicy::AutoRename) {
+                // Always avoid both same-batch sibling collisions (case-insensitive / sanitized)
+                // and pre-existing disk files/folders!
+                dst = resolve_unique_dest_path(parent_dir, safe_name, e.is_dir, true, batch_claimed);
+            } else if (policy == ConflictPolicy::Overwrite) {
+                if (in_batch_collision) {
+                    // Two distinct entries in THIS SAME transfer collide on Windows -> deduplicate!
+                    dst = resolve_unique_dest_path(parent_dir, safe_name, e.is_dir, false, batch_claimed);
+                } else {
+                    dst = cand;
+                }
+                if (fs::exists(dst, ec)) {
+                    bool existing_is_dir = fs::is_directory(dst, ec);
+                    if (e.is_dir && !existing_is_dir) {
+                        fs::remove(dst, ec);
+                        if (fs::exists(dst, ec)) {
+                            dst = resolve_unique_dest_path(parent_dir, safe_name, true, true, batch_claimed);
+                        }
+                    } else if (!e.is_dir && existing_is_dir) {
+                        // Never delete an existing directory to write a single file; auto-rename instead.
+                        dst = resolve_unique_dest_path(parent_dir, safe_name, false, true, batch_claimed);
+                    }
+                }
+            } else { // ConflictPolicy::Skip
+                if (in_batch_collision) {
+                    // Deduplicate distinct sibling entries in THIS SAME transfer (e.g. Test.txt vs test.txt)
+                    dst = resolve_unique_dest_path(parent_dir, safe_name, e.is_dir, false, batch_claimed);
+                } else {
+                    dst = cand;
+                }
+                if (fs::exists(dst, ec)) {
+                    bool existing_is_dir = fs::is_directory(dst, ec);
+                    if (e.is_dir && existing_is_dir) {
+                        // Existing directory: enter it so child files are evaluated individually
+                    } else {
+                        e.skipped = true;
+                        e.completed = true;
+                    }
+                }
             }
-            if (e.size == 0) {
+            batch_claimed.insert(lower_win_path(dst.wstring()));
+        }
+
+        e.local_path = dst.wstring();
+
+        if (!e.skipped) {
+            if (e.is_dir) {
+                fs::create_directories(dst, ec);
                 e.completed = true;
-                set_file_mtime_ms(e.local_path, e.last_modified_ms);
+            } else {
+                // Touch new files for AutoRename reservation or zero-byte files immediately.
+                // For Overwrite on non-empty files, defer truncation until ActiveWriter receives chunks.
+                bool should_touch_now = (e.size == 0) ||
+                                        (slash == std::string::npos && policy == ConflictPolicy::AutoRename);
+                if (should_touch_now) {
+                    fs::create_directories(dst.parent_path(), ec);
+                    HANDLE hf = CreateFileW(e.local_path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (hf != INVALID_HANDLE_VALUE) CloseHandle(hf);
+                }
+                if (e.size == 0) {
+                    e.completed = true;
+                    set_file_mtime_ms(e.local_path, e.last_modified_ms);
+                }
             }
         }
 
@@ -1306,8 +1404,13 @@ bool QuickTransferReceiver::receive_parallel_data(SchannelSocket& ctrl_conn, Dat
     std::deque<ChunkTask> queue;
     std::map<int32_t, std::unique_ptr<ActiveWriter>> writers;
 
+    int64_t skipped_bytes = 0;
     for (auto& e : entries) {
         if (e.is_dir || e.size == 0) continue;
+        if (e.skipped) {
+            skipped_bytes += e.size;
+            continue;
+        }
         auto w = std::make_unique<ActiveWriter>();
         w->entry = &e;
         writers[e.ordinal] = std::move(w);
@@ -1357,7 +1460,7 @@ bool QuickTransferReceiver::receive_parallel_data(SchannelSocket& ctrl_conn, Dat
     std::mutex accept_mtx, q_mtx, lane_mtx, ctrl_w_mtx, err_mtx;
     bool seen_lanes[NUM_DATA_LANES] = {};
     std::atomic<bool> abort_flag{ false };
-    std::atomic<int64_t> bytes_done{ 0 };
+    std::atomic<int64_t> bytes_done{ skipped_bytes };
     std::atomic<int> alive{ NUM_DATA_LANES };
     std::string first_err;
     auto set_err = [&](const std::string& e) {
@@ -1525,6 +1628,12 @@ bool QuickTransferReceiver::receive_parallel_data(SchannelSocket& ctrl_conn, Dat
         }
     }
 
+    // Confirm skipped non-empty files so MT Manager / Python / C++ senders mark them complete cleanly
+    for (const auto& e : entries) {
+        if (!e.is_dir && e.size > 0 && e.skipped) {
+            ctrl_stream.write_int(e.ordinal);
+        }
+    }
     ctrl_stream.write_int(-1);
     if (!ctrl_stream.flush()) {
         out_err = "Failed to send data-end sentinel";

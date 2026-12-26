@@ -105,6 +105,7 @@ class ManifestEntry:
     last_modified_ms: int
     local_path: str = ""
     completed: bool = False
+    skipped: bool = False
 
 
 def normalize_device_type(device_type: str) -> str:

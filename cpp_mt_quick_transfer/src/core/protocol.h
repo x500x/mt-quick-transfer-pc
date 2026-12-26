@@ -78,6 +78,12 @@ struct TransferOffer {
     std::string text_syntax = "Text";
 };
 
+enum class ConflictPolicy : int {
+    AutoRename = 0, // 自动重命名，不覆盖（默认，与 MT 管理器一致）
+    Overwrite  = 1, // 覆盖同名文件（同名文件夹合并进入）
+    Skip       = 2, // 跳过已存在的同名文件（不重复传输）
+};
+
 struct ManifestEntry {
     int32_t      ordinal = 0;
     std::string  rel_path;       // UTF-8 forward-slash relative path
@@ -86,6 +92,7 @@ struct ManifestEntry {
     int64_t      last_modified_ms = 0;
     std::wstring local_path;     // Windows wide filesystem path
     bool         completed = false;
+    bool         skipped = false;
 };
 
 // UTF-8 <-> UTF-16 conversions (Windows native)

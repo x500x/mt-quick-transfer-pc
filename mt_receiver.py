@@ -88,6 +88,12 @@ def main() -> int:
         help="Disable mDNS responder (_mtquick._tcp.local.)",
     )
     parser.add_argument(
+        "--conflict",
+        choices=("rename", "overwrite", "skip"),
+        default="rename",
+        help="Duplicate filename policy: rename (default), overwrite, or skip",
+    )
+    parser.add_argument(
         "--save-text",
         action="store_true",
         help="Also save received text transfers as .txt files in save-dir",
@@ -150,8 +156,9 @@ def main() -> int:
                 out_file.write_text(res.received_text, encoding="utf-8")
                 print(f"  Saved text to: {out_file.resolve()}")
         else:
+            skip_note = f", skipped {res.skipped_count}" if res.skipped_count else ""
             print(
-                f"[Done] Received {res.offer.entry_count} entries "
+                f"[Done] Received {res.offer.entry_count} entries{skip_note} "
                 f"({_fmt_size(res.bytes_transferred)}) in {res.elapsed_seconds:.2f}s "
                 f"({_fmt_size(int(speed))}/s)"
             )
@@ -167,6 +174,7 @@ def main() -> int:
         device_name=args.name,
         device_type=args.device_type,
         port=args.port,
+        conflict_policy=args.conflict,
         enable_udp_discovery=True,
         enable_mdns_discovery=not args.no_mdns,
         on_offer=on_offer,
