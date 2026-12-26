@@ -21,6 +21,7 @@
 #define IDM_TRAY_RESCAN       40003
 #define IDM_TRAY_RECV         40004
 #define IDM_TRAY_SHELL        40005
+#define IDM_TRAY_TAKEOVER     40007
 #define IDM_TRAY_EXIT         40006
 
 #define IDM_QR_SCREEN         40101

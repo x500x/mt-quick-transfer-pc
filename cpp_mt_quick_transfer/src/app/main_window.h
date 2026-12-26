@@ -7,6 +7,8 @@
 #include <shellapi.h>
 
 #include "app/drop_window.h"
+#include "app/quick_flyout.h"
+#include "core/discovery.h"
 #include "core/ipc.h"
 #include "core/protocol.h"
 #include "core/schannel_tls.h"
@@ -92,7 +94,9 @@ private:
 
     DropTargetImpl*                        drop_target_ = nullptr;
     FloatingDropWindow                     drop_window_;
+    QuickFlyoutWindow                      quick_flyout_;
     IpcServer                              ipc_server_;
+    ContinuousPeerMonitor                  peer_monitor_;
     std::unique_ptr<QuickTransferReceiver> receiver_;
     std::wstring                           save_dir_;
 
@@ -104,7 +108,6 @@ private:
     bool                                   has_pinned_ = false;
     std::atomic<bool>                      scanning_{ false };
     std::atomic<bool>                      stop_bg_{ false };
-    std::thread                            scan_thread_;
 
     // UI state
     std::vector<std::wstring>              queued_paths_;

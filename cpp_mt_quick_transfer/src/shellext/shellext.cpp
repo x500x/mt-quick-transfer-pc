@@ -76,16 +76,27 @@ bool parse_peer_tsv(const std::string& line, CachedPeer& out) {
     return true;
 }
 
-// Fast non-blocking Named Pipe query (<= 40ms) to get live online receivers from tray/main app
-bool query_live_peers_ipc(std::vector<CachedPeer>& out) {
+bool is_direct_takeover_enabled() {
+    DWORD val = 1;
+    DWORD cb = sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegAppSubkey, L"DirectTakeover",
+                     RRF_RT_REG_DWORD, nullptr, &val, &cb) == ERROR_SUCCESS) {
+        return val != 0;
+    }
+    return true;
+}
+
+// Fast Named Pipe query to get live online receivers from MTQuickTransfer.exe
+bool query_live_peers_ipc(std::vector<CachedPeer>& out, bool live_burst = false, DWORD wait_ms = 40) {
     out.clear();
-    if (!WaitNamedPipeW(kIpcPipeName, 40)) return false;
+    if (!WaitNamedPipeW(kIpcPipeName, wait_ms)) return false;
     HANDLE pipe = CreateFileW(kIpcPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) return false;
 
-    const char* req = "GET_PEERS\n";
+    const char* req = live_burst ? "GET_PEERS_LIVE\n" : "GET_PEERS\n";
+    DWORD req_len = static_cast<DWORD>(strlen(req));
     DWORD written = 0;
-    if (!WriteFile(pipe, req, 10, &written, nullptr) || written != 10) {
+    if (!WriteFile(pipe, req, req_len, &written, nullptr) || written != req_len) {
         CloseHandle(pipe);
         return false;
     }
@@ -145,24 +156,15 @@ std::vector<CachedPeer> load_cached_peers_file() {
     return out;
 }
 
-std::vector<CachedPeer> get_available_peers() {
-    std::vector<CachedPeer> peers;
-    if (!query_live_peers_ipc(peers)) {
-        peers = load_cached_peers_file();
-    }
-    if (peers.size() > 16) peers.resize(16);
-    return peers;
-}
-
 std::wstring find_exe_path() {
-    // 1. Check HKCU\Software\MTQuickTransfer\ExePath
-    wchar_t buf[MAX_PATH]{};
-    DWORD cb = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, kRegAppSubkey, L"ExePath",
-                     RRF_RT_REG_SZ, nullptr, buf, &cb) == ERROR_SUCCESS && buf[0]) {
-        if (GetFileAttributesW(buf) != INVALID_FILE_ATTRIBUTES) return buf;
+    for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
+        wchar_t buf[MAX_PATH]{};
+        DWORD cb = sizeof(buf);
+        if (RegGetValueW(root, kRegAppSubkey, L"ExePath",
+                         RRF_RT_REG_SZ, nullptr, buf, &cb) == ERROR_SUCCESS && buf[0]) {
+            if (GetFileAttributesW(buf) != INVALID_FILE_ATTRIBUTES) return buf;
+        }
     }
-    // 2. Fallback: MTQuickTransfer.exe alongside this DLL
     wchar_t dll_path[MAX_PATH]{};
     if (GetModuleFileNameW(g_hinst, dll_path, MAX_PATH) > 0) {
         std::wstring dir(dll_path);
@@ -173,6 +175,40 @@ std::wstring find_exe_path() {
         }
     }
     return L"MTQuickTransfer.exe";
+}
+
+void wake_background_daemon() {
+    std::wstring exe = find_exe_path();
+    std::wstring cmd = L"\"" + exe + L"\" --tray";
+    STARTUPINFOW si{ sizeof(si) };
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+    cmd_buf.push_back(L'\0');
+    if (CreateProcessW(exe.c_str(), cmd_buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
+std::vector<CachedPeer> get_available_peers(bool live_burst = false) {
+    std::vector<CachedPeer> peers;
+    bool ipc_ok = query_live_peers_ipc(peers, live_burst, live_burst ? 550 : 35);
+    if (!ipc_ok && live_burst) {
+        // Auto-wake MTQuickTransfer.exe --tray dynamically and wait briefly for its first live burst
+        wake_background_daemon();
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            Sleep(60);
+            if (query_live_peers_ipc(peers, true, 500)) {
+                ipc_ok = true;
+                break;
+            }
+        }
+    }
+    if (!ipc_ok) {
+        peers = load_cached_peers_file();
+    }
+    if (peers.size() > 16) peers.resize(16);
+    return peers;
 }
 
 std::wstring write_selection_temp_file(const std::vector<std::wstring>& paths) {
@@ -200,16 +236,31 @@ std::wstring write_selection_temp_file(const std::vector<std::wstring>& paths) {
 
 void dispatch_send_paths(const std::vector<std::wstring>& paths,
                          const std::string& target_spec,
-                         const std::string& mode) {
+                         const std::string& mode,
+                         int cursor_x = -1,
+                         int cursor_y = -1) {
     if (paths.empty()) return;
     std::wstring list_file = write_selection_temp_file(paths);
     if (list_file.empty()) return;
 
+    if (mode == "flyout" && (cursor_x < 0 || cursor_y < 0)) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        cursor_x = pt.x;
+        cursor_y = pt.y;
+    }
+
     // 1. Try instant Named Pipe delivery to running MTQuickTransfer tray/GUI process
-    if (WaitNamedPipeW(kIpcPipeName, 120)) {
+    if (WaitNamedPipeW(kIpcPipeName, 160)) {
         HANDLE pipe = CreateFileW(kIpcPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         if (pipe != INVALID_HANDLE_VALUE) {
-            std::string req = "SEND_LIST\t" + target_spec + "\t" + mode + "\t" + wide_to_utf8(list_file) + "\n";
+            std::string req;
+            if (mode == "flyout") {
+                req = "QUICK_FLYOUT\t" + std::to_string(cursor_x) + "\t" + std::to_string(cursor_y) +
+                      "\t" + wide_to_utf8(list_file) + "\n";
+            } else {
+                req = "SEND_LIST\t" + target_spec + "\t" + mode + "\t" + wide_to_utf8(list_file) + "\n";
+            }
             DWORD written = 0;
             BOOL ok = WriteFile(pipe, req.data(), static_cast<DWORD>(req.size()), &written, nullptr);
             char rbuf[32]{};
@@ -223,9 +274,12 @@ void dispatch_send_paths(const std::vector<std::wstring>& paths,
         }
     }
 
-    // 2. Main app not running -> launch MTQuickTransfer.exe directly
+    // 2. Main app not running -> launch MTQuickTransfer.exe directly (starts in tray + pops up live flyout!)
     std::wstring exe = find_exe_path();
     std::wstring cmd = L"\"" + exe + L"\" --send-list \"" + list_file + L"\" --mode \"" + utf8_to_wide(mode) + L"\"";
+    if (mode == "flyout") {
+        cmd += L" --flyout-x " + std::to_wstring(cursor_x) + L" --flyout-y " + std::to_wstring(cursor_y);
+    }
     if (!target_spec.empty()) {
         cmd += L" --target \"" + utf8_to_wide(target_spec) + L"\"";
     }
@@ -491,18 +545,40 @@ public:
         return selected_paths_.empty() ? E_INVALIDARG : S_OK;
     }
 
-    // IContextMenu: build native cascading Explorer submenu with live online receivers
+    // IContextMenu: either Direct Dynamic Takeover (single crisp item -> cursor-anchored live flyout)
+    // or Live Cascading Submenu (triggers real-time peer burst from MTQuickTransfer.exe).
     HRESULT STDMETHODCALLTYPE QueryContextMenu(HMENU hmenu, UINT indexMenu, UINT idCmdFirst, UINT idCmdLast, UINT uFlags) override {
         if (uFlags & CMF_DEFAULTONLY) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
         if (selected_paths_.empty()) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
 
         actions_.clear();
-        peers_ = get_available_peers();
+        UINT cur_id = idCmdFirst;
+
+        if (is_direct_takeover_enabled()) {
+            // Instant non-blocking live count query (<= 35ms) — zero Explorer lag!
+            peers_ = get_available_peers(false);
+            std::wstring title = L"MT 文件快传";
+            if (!peers_.empty()) {
+                title += L" (" + std::to_wstring(peers_.size()) + L" 台在线)";
+            }
+            actions_.push_back({ 0, "", "flyout" });
+
+            MENUITEMINFOW mii{};
+            mii.cbSize = sizeof(mii);
+            mii.fMask = MIIM_STRING | MIIM_ID | (icon_bmp_ ? MIIM_BITMAP : 0);
+            mii.wID = cur_id++;
+            mii.dwTypeData = const_cast<LPWSTR>(title.c_str());
+            mii.hbmpItem = icon_bmp_;
+            if (!InsertMenuItemW(hmenu, indexMenu, TRUE, &mii)) return E_FAIL;
+            return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 1);
+        }
+
+        // Cascading submenu mode with live real-time burst + auto-wake
+        peers_ = get_available_peers(true);
 
         HMENU sub = CreatePopupMenu();
         if (!sub) return E_OUTOFMEMORY;
 
-        UINT cur_id = idCmdFirst;
         auto add_action = [&](const std::wstring& label, const std::string& target, const std::string& mode) {
             if (cur_id > idCmdLast) return;
             UINT offset = cur_id - idCmdFirst;
@@ -510,9 +586,12 @@ public:
             InsertMenuW(sub, static_cast<UINT>(-1), MF_BYPOSITION | MF_STRING, cur_id++, label.c_str());
         };
 
+        add_action(L"⚡ 打开实时快传浮窗 (动态发现)...", "", "flyout");
+        InsertMenuW(sub, static_cast<UINT>(-1), MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
+
         if (peers_.empty()) {
             InsertMenuW(sub, static_cast<UINT>(-1), MF_BYPOSITION | MF_STRING | MF_GRAYED,
-                        cur_id++, L"(当前未检测到在线接收端)");
+                        cur_id++, L"(正在实时扫描 — 可点击上方浮窗查看)");
         } else {
             for (const auto& p : peers_) {
                 std::string spec = p.host + ":" + std::to_string(p.port) + "|" + p.fingerprint;
@@ -523,7 +602,7 @@ public:
         InsertMenuW(sub, static_cast<UINT>(-1), MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
         add_action(L"📷 扫码发送...", "", "qr");
         add_action(L"🔢 输入配对码 / IP 发送...", "", "pair");
-        add_action(L"🔄 扫描局域网 / 打开快传窗口...", "", "dialog");
+        add_action(L"🪟 打开快传主窗口...", "", "dialog");
 
         std::wstring root_title = L"MT 文件快传";
         if (!peers_.empty()) {
@@ -603,15 +682,16 @@ public:
     }
     HRESULT STDMETHODCALLTYPE EnumSubCommands(IEnumExplorerCommand** ppEnum) override {
         if (!ppEnum) return E_POINTER;
-        auto peers = get_available_peers();
+        auto peers = get_available_peers(true);
         std::vector<IExplorerCommand*> cmds;
+        cmds.push_back(new SubExplorerCommand(L"⚡ 打开实时快传浮窗 (动态发现)...", "", "flyout"));
         for (const auto& p : peers) {
             std::string spec = p.host + ":" + std::to_string(p.port) + "|" + p.fingerprint;
             cmds.push_back(new SubExplorerCommand(format_peer_menu_label(p), spec, "direct"));
         }
         cmds.push_back(new SubExplorerCommand(L"📷 扫码发送...", "", "qr"));
         cmds.push_back(new SubExplorerCommand(L"🔢 输入配对码 / IP 发送...", "", "pair"));
-        cmds.push_back(new SubExplorerCommand(L"🔄 扫描局域网 / 打开快传窗口...", "", "dialog"));
+        cmds.push_back(new SubExplorerCommand(L"🪟 打开快传主窗口...", "", "dialog"));
         *ppEnum = new SubCommandEnumerator(std::move(cmds));
         return S_OK;
     }

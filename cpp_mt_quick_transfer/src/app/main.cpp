@@ -285,6 +285,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::wstring send_list_file;
     std::string target_spec;
     std::string send_mode = "dialog";
+    int flyout_x = -1;
+    int flyout_y = -1;
     std::vector<std::wstring> direct_paths;
 
     for (size_t i = 1; i < args.size(); ++i) {
@@ -298,6 +300,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             target_spec = mtqt::wide_to_utf8(args[++i]);
         } else if (args[i] == L"--mode" && i + 1 < args.size()) {
             send_mode = mtqt::wide_to_utf8(args[++i]);
+        } else if (args[i] == L"--flyout-x" && i + 1 < args.size()) {
+            flyout_x = _wtoi(args[++i].c_str());
+        } else if (args[i] == L"--flyout-y" && i + 1 < args.size()) {
+            flyout_y = _wtoi(args[++i].c_str());
         } else if (args[i] == L"--send") {
             for (size_t j = i + 1; j < args.size(); ++j) direct_paths.push_back(args[j]);
             break;
@@ -312,7 +318,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     // Single-instance check: forward request to running instance over Named Pipe if alive!
     if (!send_list_file.empty()) {
-        if (mtqt::ipc_send_files(target_spec, send_mode, send_list_file, 400)) {
+        if (send_mode == "flyout") {
+            if (mtqt::ipc_quick_flyout(flyout_x, flyout_y, send_list_file, 400)) {
+                return 0;
+            }
+        } else if (mtqt::ipc_send_files(target_spec, send_mode, send_list_file, 400)) {
             return 0;
         }
     } else if (open_drop_win) {
@@ -336,7 +346,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     mtqt::ui::MainWindow win(identity, mtqt::get_default_device_name());
-    bool hide_main = start_hidden || (!send_list_file.empty() && send_mode == "direct");
+    bool hide_main = start_hidden || (!send_list_file.empty() && (send_mode == "direct" || send_mode == "flyout"));
     if (!win.create(hide_main, open_drop_win)) {
         OleUninitialize();
         return 1;
@@ -346,6 +356,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         mtqt::IpcSendRequest req;
         req.target_spec = target_spec;
         req.mode = send_mode;
+        req.cursor_x = flyout_x;
+        req.cursor_y = flyout_y;
         req.paths = mtqt::read_path_list_file(send_list_file, true);
         if (!req.paths.empty()) {
             win.handle_external_send_request(req);

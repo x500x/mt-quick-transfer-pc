@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <sddl.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 
@@ -110,6 +111,25 @@ std::wstring get_peers_cache_path() {
     return get_app_data_dir() + L"\\peers_cache.tsv";
 }
 
+bool get_direct_takeover_mode() {
+    DWORD val = 1;
+    DWORD cb = sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER, REG_APP_SUBKEY, L"DirectTakeover",
+                     RRF_RT_REG_DWORD, nullptr, &val, &cb) == ERROR_SUCCESS) {
+        return val != 0;
+    }
+    return true; // Default: direct dynamic flyout takeover by MTQuickTransfer.exe!
+}
+
+void set_direct_takeover_mode(bool enabled) {
+    HKEY hk = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_APP_SUBKEY, 0, nullptr, 0, KEY_WRITE, nullptr, &hk, nullptr) == ERROR_SUCCESS) {
+        DWORD v = enabled ? 1u : 0u;
+        RegSetValueExW(hk, L"DirectTakeover", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), sizeof(v));
+        RegCloseKey(hk);
+    }
+}
+
 bool save_peers_cache(const std::vector<PeerEndpoint>& peers) {
     std::wstring target = get_peers_cache_path();
     std::wstring tmp = target + L".tmp";
@@ -214,7 +234,6 @@ std::vector<std::wstring> read_path_list_file(const std::wstring& file_path, boo
         ReadFile(h, content.data(), static_cast<DWORD>(content.size()), &got, nullptr);
         content.resize(got);
 
-        // Strip UTF-8 BOM if present
         if (content.size() >= 3 &&
             static_cast<uint8_t>(content[0]) == 0xEF &&
             static_cast<uint8_t>(content[1]) == 0xBB &&
@@ -238,7 +257,7 @@ std::vector<std::wstring> read_path_list_file(const std::wstring& file_path, boo
 }
 
 // ============================================================
-// Named Pipe IPC Server
+// Named Pipe IPC Server (Cross-IL Security Descriptor)
 // ============================================================
 
 IpcServer::~IpcServer() {
@@ -253,7 +272,6 @@ bool IpcServer::start() {
 
 void IpcServer::stop() {
     if (stop_.exchange(true)) return;
-    // Wake blocked ConnectNamedPipe by briefly connecting a dummy client
     HANDLE h = CreateFileW(IPC_PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
         const char* bye = "PING\n";
@@ -265,6 +283,19 @@ void IpcServer::stop() {
 }
 
 void IpcServer::loop() {
+    // Allow connections across Medium / High Integrity Level (explorer.exe <-> MTQuickTransfer.exe)
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    SECURITY_ATTRIBUTES sa{};
+    SECURITY_ATTRIBUTES* psa = nullptr;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;AU)(A;;GA;;;BA)(A;;GA;;;SY)S:(ML;;NW;;;LW)",
+            SDDL_REVISION_1, &sd, nullptr)) {
+        sa.nLength = sizeof(sa);
+        sa.lpSecurityDescriptor = sd;
+        sa.bInheritHandle = FALSE;
+        psa = &sa;
+    }
+
     while (!stop_.load()) {
         HANDLE pipe = CreateNamedPipeW(
             IPC_PIPE_NAME,
@@ -274,19 +305,26 @@ void IpcServer::loop() {
             65536,
             65536,
             1000,
-            nullptr);
+            psa);
         if (pipe == INVALID_HANDLE_VALUE) {
             Sleep(200);
             continue;
         }
         BOOL connected = ConnectNamedPipe(pipe, nullptr) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
         if (connected && !stop_.load()) {
-            handle_client(pipe);
+            // Handle client on a detached thread so concurrent Explorer probes never serialize/block!
+            std::thread([this, pipe]() {
+                handle_client(pipe);
+                FlushFileBuffers(pipe);
+                DisconnectNamedPipe(pipe);
+                CloseHandle(pipe);
+            }).detach();
+        } else {
+            DisconnectNamedPipe(pipe);
+            CloseHandle(pipe);
         }
-        FlushFileBuffers(pipe);
-        DisconnectNamedPipe(pipe);
-        CloseHandle(pipe);
     }
+    if (sd) LocalFree(sd);
 }
 
 void IpcServer::handle_client(void* pipe_handle) {
@@ -304,14 +342,17 @@ void IpcServer::handle_client(void* pipe_handle) {
     std::string resp = "ERR\n";
     if (req == "PING") {
         resp = "PONG\n";
-    } else if (req == "GET_PEERS") {
+    } else if (req == "GET_PEERS" || req == "GET_PEERS_LIVE") {
         std::ostringstream oss;
         oss << "OK\n";
-        if (on_get_peers_) {
-            auto peers = on_get_peers_();
-            for (const auto& p : peers) {
-                oss << serialize_peer_line(p) << "\n";
-            }
+        std::vector<PeerEndpoint> peers;
+        if (req == "GET_PEERS_LIVE" && on_get_peers_live_) {
+            peers = on_get_peers_live_();
+        } else if (on_get_peers_) {
+            peers = on_get_peers_();
+        }
+        for (const auto& p : peers) {
+            oss << serialize_peer_line(p) << "\n";
         }
         oss << "END\n";
         resp = oss.str();
@@ -324,6 +365,20 @@ void IpcServer::handle_client(void* pipe_handle) {
     } else if (req == "RESCAN") {
         if (on_rescan_) on_rescan_();
         resp = "OK\n";
+    } else if (req.rfind("QUICK_FLYOUT\t", 0) == 0) {
+        auto parts = split_tabs(req);
+        if (parts.size() >= 4) {
+            IpcSendRequest sr;
+            sr.mode = "flyout";
+            sr.cursor_x = std::atoi(parts[1].c_str());
+            sr.cursor_y = std::atoi(parts[2].c_str());
+            std::wstring list_path = utf8_to_wide(parts[3]);
+            sr.paths = read_path_list_file(list_path, true);
+            if (!sr.paths.empty() && on_send_files_) {
+                on_send_files_(sr);
+                resp = "OK\n";
+            }
+        }
     } else if (req.rfind("SEND_LIST\t", 0) == 0) {
         auto parts = split_tabs(req);
         if (parts.size() >= 4) {
@@ -373,10 +428,10 @@ static bool ipc_transact(const std::string& request, std::string& response, int 
     return !response.empty();
 }
 
-bool ipc_query_peers(std::vector<PeerEndpoint>& out_peers, int timeout_ms) {
+bool ipc_query_peers(std::vector<PeerEndpoint>& out_peers, int timeout_ms, bool live) {
     out_peers.clear();
     std::string resp;
-    if (!ipc_transact("GET_PEERS\n", resp, timeout_ms)) return false;
+    if (!ipc_transact(live ? "GET_PEERS_LIVE\n" : "GET_PEERS\n", resp, timeout_ms)) return false;
 
     std::istringstream iss(resp);
     std::string line;
@@ -404,13 +459,20 @@ bool ipc_send_files(const std::string& target_spec, const std::string& mode,
     return ipc_transact(oss.str(), resp, timeout_ms) && resp.rfind("OK", 0) == 0;
 }
 
+bool ipc_quick_flyout(int x, int y, const std::wstring& list_file_path, int timeout_ms) {
+    std::ostringstream oss;
+    oss << "QUICK_FLYOUT\t" << x << "\t" << y << "\t" << escape_tsv(wide_to_utf8(list_file_path)) << "\n";
+    std::string resp;
+    return ipc_transact(oss.str(), resp, timeout_ms) && resp.rfind("OK", 0) == 0;
+}
+
 bool ipc_send_command(const std::string& cmd, int timeout_ms) {
     std::string resp;
     return ipc_transact(cmd + "\n", resp, timeout_ms) && resp.rfind("OK", 0) == 0;
 }
 
 // ============================================================
-// Explorer Context Menu Shell Extension Registration (HKCU)
+// Explorer Context Menu Shell Extension Registration
 // ============================================================
 
 bool is_shell_extension_registered() {
@@ -439,10 +501,6 @@ bool register_shell_extension(const std::wstring& dll_path, const std::wstring& 
     std::wstring clsid_key = std::wstring(L"Software\\Classes\\CLSID\\") + SHELLEXT_CLSID_STR;
     std::wstring inproc_key = clsid_key + L"\\InprocServer32";
 
-    // Prefer HKLM when elevated/Administrator (elevated explorer.exe ignores HKCU CLSIDs under UAC!),
-    // otherwise fall back cleanly to per-user HKCU.
-    // Register under AllFilesystemObjects so single/multi files, folders, and mixed file+folder selections
-    // all show MTQuickTransfer without duplicating.
     bool hklm_ok = true;
     hklm_ok &= reg_set_sz(HKEY_LOCAL_MACHINE, clsid_key, nullptr, L"MT Quick Transfer Context Menu");
     hklm_ok &= reg_set_sz(HKEY_LOCAL_MACHINE, inproc_key, nullptr, dll_path);
@@ -455,7 +513,6 @@ bool register_shell_extension(const std::wstring& dll_path, const std::wstring& 
                           nullptr, SHELLEXT_CLSID_STR);
 
     if (hklm_ok) {
-        // Clean up old per-type / duplicate HKCU keys
         reg_delete_tree_ignore_missing(HKEY_LOCAL_MACHINE, L"Software\\Classes\\*\\shellex\\ContextMenuHandlers\\MTQuickTransfer");
         reg_delete_tree_ignore_missing(HKEY_LOCAL_MACHINE, L"Software\\Classes\\Directory\\shellex\\ContextMenuHandlers\\MTQuickTransfer");
         reg_delete_tree_ignore_missing(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shellex\\ContextMenuHandlers\\MTQuickTransfer");
@@ -480,7 +537,6 @@ bool register_shell_extension(const std::wstring& dll_path, const std::wstring& 
         }
     }
 
-    // Store exe & dll paths in HKCU for fast lookup
     reg_set_sz(HKEY_CURRENT_USER, REG_APP_SUBKEY, L"ExePath", exe_path);
     reg_set_sz(HKEY_CURRENT_USER, REG_APP_SUBKEY, L"DllPath", dll_path);
 

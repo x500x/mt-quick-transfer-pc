@@ -596,14 +596,25 @@ bool is_allowed_lan_address(const std::string& ip) {
     return false;
 }
 
-struct AdapterIpInfo {
-    std::string ip;
-    std::string broadcast;
-    int priority = 10;
-};
+static bool is_virtual_or_vpn_adapter(const std::wstring& desc, const std::wstring& fname, uint32_t ip_host) {
+    // 198.18.0.0/15 is RFC 2544 benchmarking / Clash & Mihomo Fake-IP TUN range
+    if ((ip_host >> 17) == (198u << 7 | 9u)) return true;
+    auto has_kw = [](const std::wstring& s) {
+        static const wchar_t* kws[] = {
+            L"Virtual", L"VMware", L"vEthernet", L"WSL", L"Loopback",
+            L"TAP-", L"TUN", L"Wintun", L"Mihomo", L"Clash", L"Meta",
+            L"WireGuard", L"Tailscale", L"ZeroTier", L"Hyper-V", L"Bluetooth", L"蓝牙"
+        };
+        for (const wchar_t* kw : kws) {
+            if (s.find(kw) != std::wstring::npos) return true;
+        }
+        return false;
+    };
+    return has_kw(desc) || has_kw(fname);
+}
 
-static std::vector<AdapterIpInfo> enumerate_lan_ipv4() {
-    std::vector<AdapterIpInfo> list;
+std::vector<LanInterface> get_lan_interfaces() {
+    std::vector<LanInterface> list;
     ULONG bufLen = 32768;
     std::vector<uint8_t> buf(bufLen);
     ULONG ret = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
@@ -620,22 +631,11 @@ static std::vector<AdapterIpInfo> enumerate_lan_ipv4() {
         if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || a->IfType == IF_TYPE_TUNNEL) continue;
 
         int prio = 5;
-        if (a->IfType == IF_TYPE_IEEE80211) prio = 1;      // Wi-Fi
+        if (a->IfType == IF_TYPE_IEEE80211) prio = 1;            // Wi-Fi
         else if (a->IfType == IF_TYPE_ETHERNET_CSMACD) prio = 2; // Ethernet
 
-        // Deprioritize common virtual adapters (WSL, Hyper-V, VMware, VirtualBox)
         std::wstring desc = a->Description ? a->Description : L"";
         std::wstring fname = a->FriendlyName ? a->FriendlyName : L"";
-        auto has_virt = [](const std::wstring& s) {
-            return s.find(L"Virtual") != std::wstring::npos ||
-                   s.find(L"VMware") != std::wstring::npos ||
-                   s.find(L"vEthernet") != std::wstring::npos ||
-                   s.find(L"WSL") != std::wstring::npos ||
-                   s.find(L"Loopback") != std::wstring::npos ||
-                   s.find(L"TAP-") != std::wstring::npos ||
-                   s.find(L"Meta") != std::wstring::npos;
-        };
-        if (has_virt(desc) || has_virt(fname)) prio += 10;
 
         for (auto* ua = a->FirstUnicastAddress; ua; ua = ua->Next) {
             if (!ua->Address.lpSockaddr || ua->Address.lpSockaddr->sa_family != AF_INET) continue;
@@ -643,6 +643,10 @@ static std::vector<AdapterIpInfo> enumerate_lan_ipv4() {
             uint32_t ipHost = ntohl(sin->sin_addr.S_un.S_addr);
             if (ipHost == 0 || (ipHost >> 24) == 127) continue;
             if ((ipHost >> 16) == 0xA9FE) continue; // skip APIPA 169.254.x.x
+
+            bool is_virt = is_virtual_or_vpn_adapter(desc, fname, ipHost);
+            // Never use 198.18.0.0/15 Clash/Mihomo Fake-IP TUN for LAN transfer or discovery
+            if ((ipHost >> 17) == (198u << 7 | 9u)) continue;
 
             char ipStr[INET_ADDRSTRLEN]{};
             inet_ntop(AF_INET, &sin->sin_addr, ipStr, sizeof(ipStr));
@@ -656,18 +660,52 @@ static std::vector<AdapterIpInfo> enumerate_lan_ipv4() {
             char bcastStr[INET_ADDRSTRLEN]{};
             inet_ntop(AF_INET, &bAddr, bcastStr, sizeof(bcastStr));
 
-            list.push_back({ ipStr, bcastStr, prio });
+            LanInterface li;
+            li.ip = ipStr;
+            li.broadcast = bcastStr;
+            li.if_index = a->IfIndex;
+            li.priority = prio + (is_virt ? 10 : 0);
+            li.is_virtual = is_virt;
+            list.push_back(std::move(li));
         }
     }
-    std::sort(list.begin(), list.end(), [](const AdapterIpInfo& x, const AdapterIpInfo& y) {
+    std::sort(list.begin(), list.end(), [](const LanInterface& x, const LanInterface& y) {
         return x.priority < y.priority;
     });
     return list;
 }
 
+std::vector<std::string> get_lan_arp_neighbors(uint32_t if_index) {
+    std::vector<std::string> out;
+    ULONG sz = 0;
+    GetIpNetTable(nullptr, &sz, FALSE);
+    if (sz == 0) return out;
+    std::vector<uint8_t> buf(sz);
+    auto* tbl = reinterpret_cast<PMIB_IPNETTABLE>(buf.data());
+    if (GetIpNetTable(tbl, &sz, FALSE) != NO_ERROR) return out;
+
+    std::set<std::string> seen;
+    for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+        const auto& row = tbl->table[i];
+        if (if_index != 0 && row.dwIndex != if_index) continue;
+        if (row.dwType != MIB_IPNET_TYPE_DYNAMIC && row.dwType != MIB_IPNET_TYPE_STATIC) continue;
+        uint32_t h = ntohl(row.dwAddr);
+        if (h == 0 || (h >> 24) == 127 || (h >> 28) == 0xE || (h & 0xFF) == 255 || (h & 0xFF) == 0) continue;
+        if ((h >> 17) == (198u << 7 | 9u)) continue; // skip Clash/Mihomo TUN fake-IP
+        in_addr a{};
+        a.S_un.S_addr = row.dwAddr;
+        char ipStr[INET_ADDRSTRLEN]{};
+        inet_ntop(AF_INET, &a, ipStr, sizeof(ipStr));
+        if (is_allowed_lan_address(ipStr) && seen.insert(ipStr).second) {
+            out.push_back(ipStr);
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> get_local_ipv4_addresses() {
     std::vector<std::string> out;
-    for (const auto& info : enumerate_lan_ipv4()) {
+    for (const auto& info : get_lan_interfaces()) {
         if (std::find(out.begin(), out.end(), info.ip) == out.end()) {
             out.push_back(info.ip);
         }
@@ -677,7 +715,7 @@ std::vector<std::string> get_local_ipv4_addresses() {
 
 std::vector<std::string> get_broadcast_targets() {
     std::vector<std::string> out;
-    for (const auto& info : enumerate_lan_ipv4()) {
+    for (const auto& info : get_lan_interfaces()) {
         if (!info.broadcast.empty() && std::find(out.begin(), out.end(), info.broadcast) == out.end()) {
             out.push_back(info.broadcast);
         }

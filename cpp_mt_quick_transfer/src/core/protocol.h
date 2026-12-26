@@ -139,10 +139,20 @@ std::string               encode_qr_payload(const std::string& fingerprint, uint
 std::vector<PeerEndpoint> parse_qr_payload(const std::string& qr_text, std::string* err = nullptr);
 
 // Networking helpers
-bool                     is_allowed_lan_address(const std::string& ip);
-std::vector<std::string> get_local_ipv4_addresses();
-std::vector<std::string> get_broadcast_targets();
-std::string              get_default_device_name();
-std::string              format_bytes(int64_t bytes);
+struct LanInterface {
+    std::string ip;
+    std::string broadcast;
+    uint32_t    if_index = 0;
+    int         priority = 10;
+    bool        is_virtual = false;
+};
+
+bool                      is_allowed_lan_address(const std::string& ip);
+std::vector<LanInterface> get_lan_interfaces();
+std::vector<std::string>  get_lan_arp_neighbors(uint32_t if_index = 0);
+std::vector<std::string>  get_local_ipv4_addresses();
+std::vector<std::string>  get_broadcast_targets();
+std::string               get_default_device_name();
+std::string               format_bytes(int64_t bytes);
 
 } // namespace mtqt

@@ -194,13 +194,15 @@ private:
 MainWindow::MainWindow(std::shared_ptr<TransferIdentity> identity, std::string device_name)
     : identity_(std::move(identity)),
       device_name_(device_name.empty() ? get_default_device_name() : std::move(device_name)),
+      peer_monitor_(identity_),
       save_dir_(get_default_save_dir()) {}
 
 MainWindow::~MainWindow() {
     stop_bg_ = true;
     ipc_server_.stop();
+    peer_monitor_.stop();
     if (receiver_) receiver_->stop();
-    if (scan_thread_.joinable()) scan_thread_.join();
+    quick_flyout_.hide();
     drop_window_.destroy();
     remove_tray();
     if (hwnd_ && IsWindow(hwnd_)) {
@@ -277,9 +279,49 @@ bool MainWindow::create(bool start_hidden, bool open_drop_window) {
     drop_window_.create(hwnd_);
     if (open_drop_window) drop_window_.show(true);
 
-    // Start Named Pipe IPC server for Explorer Shell Extension instant peer list & send dispatch
+    // Configure Cursor-Anchored Dynamic Quick-Send Flyout (Program Dynamic Takeover!)
+    quick_flyout_.set_on_send_peer([this](const PeerEndpoint& ep, const std::vector<std::wstring>& paths) {
+        on_send_to_endpoints({ ep }, paths, IsWindowVisible(hwnd_) ? hwnd_ : nullptr);
+    });
+    quick_flyout_.set_on_qr([this](const std::vector<std::wstring>& paths) {
+        std::string qr_text, err;
+        if (capture_qr_from_screen(IsWindowVisible(hwnd_) ? hwnd_ : nullptr, qr_text, &err)) {
+            on_qr_decoded(qr_text, paths);
+        } else if (!err.empty()) {
+            MessageBoxW(hwnd_, utf8_to_wide(err).c_str(), L"扫码提示", MB_ICONWARNING);
+        }
+    });
+    quick_flyout_.set_on_pair([this](const std::vector<std::wstring>& paths) {
+        on_pairing_or_ip(paths);
+    });
+    quick_flyout_.set_on_open_main([this](const std::vector<std::wstring>& paths) {
+        queued_paths_ = paths;
+        status_text_ = "已加载 " + std::to_string(queued_paths_.size()) + " 项文件/文件夹 — 请选择接收端";
+        ShowWindow(hwnd_, SW_RESTORE);
+        ShowWindow(hwnd_, SW_SHOW);
+        SetForegroundWindow(hwnd_);
+        peer_monitor_.trigger_burst();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    });
+    quick_flyout_.set_on_rescan([this]() {
+        peer_monitor_.trigger_burst();
+    });
+
+    // Continuous 24/7 passive mDNS + fast per-NIC UDP/ARP/loopback peer monitor
+    peer_monitor_.set_on_updated([this](const std::vector<PeerEndpoint>& live_peers) {
+        if (!stop_bg_.load() && hwnd_ && IsWindow(hwnd_)) {
+            auto* heap_peers = new std::vector<PeerEndpoint>(live_peers);
+            PostMessageW(hwnd_, WM_APP_PEERS_UPDATED, 1, reinterpret_cast<LPARAM>(heap_peers));
+        }
+    });
+    peer_monitor_.start();
+
+    // Start Named Pipe IPC server for Explorer Shell Extension live peer list & dynamic takeover
     ipc_server_.set_on_get_peers([this]() {
-        return get_peers_snapshot();
+        return peer_monitor_.get_peers();
+    });
+    ipc_server_.set_on_get_peers_live([this]() {
+        return peer_monitor_.refresh_and_get(480, 3000);
     });
     ipc_server_.set_on_send_files([this](const IpcSendRequest& req) {
         auto* heap_req = new IpcSendRequest(req);
@@ -300,7 +342,6 @@ bool MainWindow::create(bool start_hidden, bool open_drop_window) {
     auto cached = load_peers_cache(120);
     if (!cached.empty()) update_peers_list(std::move(cached));
     start_lan_scan(false);
-    SetTimer(hwnd_, TIMER_BG_SCAN, 12000, nullptr);
 
     if (!start_hidden) {
         ShowWindow(hwnd_, SW_SHOW);
@@ -356,6 +397,8 @@ void MainWindow::show_tray_menu() {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (is_shell_extension_registered() ? MF_CHECKED : 0),
                 IDM_TRAY_SHELL, L"集成到资源管理器右键菜单");
+    AppendMenuW(m, MF_STRING | (get_direct_takeover_mode() ? MF_CHECKED : 0),
+                IDM_TRAY_TAKEOVER, L"右键由程序直接动态接管 (实时浮窗)");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_TRAY_EXIT, L"退出程序");
 
@@ -384,6 +427,15 @@ void MainWindow::show_tray_menu() {
         case IDM_TRAY_SHELL:
             on_toggle_shell_extension();
             break;
+        case IDM_TRAY_TAKEOVER: {
+            bool next = !get_direct_takeover_mode();
+            set_direct_takeover_mode(next);
+            status_text_ = next
+                ? "已切换为「右键直接动态接管浮窗」模式（点击右键即弹出实时扫描浮窗）"
+                : "已切换为「右键级联子菜单」模式（在右键二级菜单中实时列出在线设备）";
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
+        }
         case IDM_TRAY_EXIT:
             really_exiting_ = true;
             PostQuitMessage(0);
@@ -392,34 +444,29 @@ void MainWindow::show_tray_menu() {
 }
 
 void MainWindow::start_lan_scan(bool silent) {
-    if (scanning_.exchange(true)) return;
     if (!silent) {
-        status_text_ = "正在通过 UDP (54871-54878) + mDNS 扫描局域网中的 MT 管理器 / Python 接收端...";
+        scanning_ = true;
+        status_text_ = "正在绕过 VPN 虚拟网卡并在物理局域网/本机实时扫描 MT 管理器与 Python 接收端...";
         if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
     }
-    if (scan_thread_.joinable()) scan_thread_.join();
-    scan_thread_ = std::thread([this, silent]() {
-        auto found = scan_lan_peers(identity_, 1600, {}, true, true, &stop_bg_);
-        // Filter out our own local receiver fingerprint so user doesn't send to themselves by accident
-        std::vector<PeerEndpoint> filtered;
-        for (auto& p : found) {
-            if (!p.fingerprint.empty() && p.fingerprint == identity_->fingerprint()) continue;
-            filtered.push_back(std::move(p));
-        }
-        save_peers_cache(filtered);
-        if (!stop_bg_.load() && hwnd_ && IsWindow(hwnd_)) {
-            auto* heap_peers = new std::vector<PeerEndpoint>(std::move(filtered));
-            PostMessageW(hwnd_, WM_APP_PEERS_UPDATED, silent ? 1 : 0, reinterpret_cast<LPARAM>(heap_peers));
-        }
-        scanning_ = false;
-    });
+    peer_monitor_.trigger_burst();
+    if (!silent) {
+        // Trigger a short background check to clear scanning indicator once burst completes
+        std::thread([this]() {
+            auto live = peer_monitor_.refresh_and_get(1200, 0);
+            scanning_ = false;
+            if (!stop_bg_.load() && hwnd_ && IsWindow(hwnd_)) {
+                auto* heap_peers = new std::vector<PeerEndpoint>(std::move(live));
+                PostMessageW(hwnd_, WM_APP_PEERS_UPDATED, 0, reinterpret_cast<LPARAM>(heap_peers));
+            }
+        }).detach();
+    }
 }
 
 void MainWindow::update_peers_list(std::vector<PeerEndpoint> peers) {
     {
         std::lock_guard<std::mutex> lk(peers_mtx_);
-        peers_ = std::move(peers);
-        // Refresh pinned peer's IP/port if still online
+        peers_ = peers;
         if (has_pinned_ && !pinned_fp_.empty()) {
             for (const auto& p : peers_) {
                 if (p.fingerprint == pinned_fp_) {
@@ -429,8 +476,8 @@ void MainWindow::update_peers_list(std::vector<PeerEndpoint> peers) {
             }
         }
     }
-    size_t n = get_peers_snapshot().size();
-    drop_window_.set_online_count(n);
+    drop_window_.set_online_count(peers.size());
+    quick_flyout_.update_peers(peers);
     update_tray_tooltip();
     if (hwnd_ && IsWindow(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -442,6 +489,14 @@ std::vector<PeerEndpoint> MainWindow::get_peers_snapshot() {
 
 void MainWindow::handle_external_send_request(const IpcSendRequest& req) {
     if (req.paths.empty()) return;
+
+    if (req.mode == "flyout") {
+        // Dynamic cursor-anchored takeover: show live flyout immediately & fire an immediate discovery burst!
+        auto live = peer_monitor_.get_peers();
+        quick_flyout_.show_at(req.cursor_x, req.cursor_y, req.paths, live);
+        peer_monitor_.trigger_burst();
+        return;
+    }
 
     if (req.mode == "qr") {
         std::string qr_text, err;
@@ -538,17 +593,8 @@ void MainWindow::on_qr_decoded(const std::string& qr_text, const std::vector<std
             e.pairing_code = compute_verification_code(identity_->fingerprint(), e.fingerprint);
         }
     }
-    // Add primary QR peer into our live list so user sees it too
-    {
-        std::lock_guard<std::mutex> lk(peers_mtx_);
-        bool exists = false;
-        for (auto& p : peers_) {
-            if (p.fingerprint == eps[0].fingerprint) { p = eps[0]; exists = true; break; }
-        }
-        if (!exists) peers_.insert(peers_.begin(), eps[0]);
-        save_peers_cache(peers_);
-    }
-    drop_window_.set_online_count(get_peers_snapshot().size());
+    // Add primary QR peer into our live monitor so it also shows in right-click flyout / menu
+    peer_monitor_.upsert_peer(eps[0], 180);
     status_text_ = "扫码成功: " + eps[0].name + " (" + eps[0].host + ":" + std::to_string(eps[0].port) +
                    ")  配对码: " + eps[0].pairing_code;
     InvalidateRect(hwnd_, nullptr, FALSE);

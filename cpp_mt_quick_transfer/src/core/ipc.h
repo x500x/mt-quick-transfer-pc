@@ -11,13 +11,15 @@
 
 namespace mtqt {
 
-constexpr const wchar_t* IPC_PIPE_NAME = L"\\\\.\\pipe\\MTQuickTransfer_IPC_v1";
+constexpr const wchar_t* IPC_PIPE_NAME      = L"\\\\.\\pipe\\MTQuickTransfer_IPC_v1";
 constexpr const wchar_t* SHELLEXT_CLSID_STR = L"{8F5C4E2A-9B31-4D7E-A6C2-3E1F9B40D521}";
-constexpr const wchar_t* REG_APP_SUBKEY = L"Software\\MTQuickTransfer";
+constexpr const wchar_t* REG_APP_SUBKEY     = L"Software\\MTQuickTransfer";
 
 struct IpcSendRequest {
     std::string               target_spec; // empty, fingerprint, "ip:port", or "ip:port|fp"
-    std::string               mode;        // "direct", "dialog", "qr", "pair"
+    std::string               mode;        // "direct", "dialog", "qr", "pair", "flyout"
+    int                       cursor_x = -1;
+    int                       cursor_y = -1;
     std::vector<std::wstring> paths;
 };
 
@@ -31,7 +33,11 @@ std::vector<PeerEndpoint> load_peers_cache(int max_age_seconds = 300);
 std::wstring              write_temp_path_list(const std::vector<std::wstring>& paths);
 std::vector<std::wstring> read_path_list_file(const std::wstring& file_path, bool delete_after = false);
 
-// Named Pipe IPC server (runs inside main GUI / tray process)
+// Right-click takeover preference (true = single-click direct dynamic flyout takeover; false = live cascading submenu)
+bool get_direct_takeover_mode();
+void set_direct_takeover_mode(bool enabled);
+
+// Named Pipe IPC server (runs inside main GUI / tray process, cross-IL accessible by Explorer)
 class IpcServer {
 public:
     using GetPeersCallback  = std::function<std::vector<PeerEndpoint>()>;
@@ -42,6 +48,7 @@ public:
     ~IpcServer();
 
     void set_on_get_peers(GetPeersCallback cb) { on_get_peers_ = std::move(cb); }
+    void set_on_get_peers_live(GetPeersCallback cb) { on_get_peers_live_ = std::move(cb); }
     void set_on_send_files(SendFilesCallback cb) { on_send_files_ = std::move(cb); }
     void set_on_show_main(ActionCallback cb) { on_show_main_ = std::move(cb); }
     void set_on_show_drop(ActionCallback cb) { on_show_drop_ = std::move(cb); }
@@ -57,6 +64,7 @@ private:
     std::atomic<bool> stop_{ false };
     std::thread       thread_;
     GetPeersCallback  on_get_peers_;
+    GetPeersCallback  on_get_peers_live_;
     SendFilesCallback on_send_files_;
     ActionCallback    on_show_main_;
     ActionCallback    on_show_drop_;
@@ -64,12 +72,13 @@ private:
 };
 
 // Named Pipe IPC clients
-bool ipc_query_peers(std::vector<PeerEndpoint>& out_peers, int timeout_ms = 50);
+bool ipc_query_peers(std::vector<PeerEndpoint>& out_peers, int timeout_ms = 50, bool live = false);
 bool ipc_send_files(const std::string& target_spec, const std::string& mode,
-                    const std::wstring& list_file_path, int timeout_ms = 300);
+                    const std::wstring& list_file_path, int timeout_ms = 350);
+bool ipc_quick_flyout(int x, int y, const std::wstring& list_file_path, int timeout_ms = 350);
 bool ipc_send_command(const std::string& cmd, int timeout_ms = 200);
 
-// Explorer Context Menu Shell Extension per-user HKCU registration (no admin required)
+// Explorer Context Menu Shell Extension registration (prefers HKLM when elevated, HKCU fallback)
 bool is_shell_extension_registered();
 bool register_shell_extension(const std::wstring& dll_path, const std::wstring& exe_path, std::string* err = nullptr);
 bool unregister_shell_extension(std::string* err = nullptr);
