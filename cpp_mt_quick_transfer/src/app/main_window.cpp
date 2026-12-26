@@ -1323,7 +1323,7 @@ void MainWindow::layout_rects() {
     int wl_w = scale_dpi(104, dpi);
     RECT r_wl{ box_r - wl_w - scale_dpi(4, dpi), seg_t, box_r - scale_dpi(4, dpi), seg_b };
 
-    int recv_seg_w = scale_dpi(192, dpi);
+    int recv_seg_w = scale_dpi(216, dpi);
     RECT r_recv_seg{ box_l + scale_dpi(4, dpi), seg_t, box_l + scale_dpi(4, dpi) + recv_seg_w, seg_b };
 
     int chev_w = scale_dpi(18, dpi);
