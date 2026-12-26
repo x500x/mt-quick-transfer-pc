@@ -26,3 +26,4 @@ __pycache__/
 *.p12
 *.cer
 peers_cache.tsv
+whitelist.tsv
