@@ -543,11 +543,26 @@ public:
         return selected_paths_.empty() ? E_INVALIDARG : S_OK;
     }
 
+    static bool menu_has_mtqt_item(HMENU hmenu) {
+        if (!hmenu) return false;
+        int count = GetMenuItemCount(hmenu);
+        wchar_t buf[128]{};
+        for (int i = 0; i < count; ++i) {
+            int len = GetMenuStringW(hmenu, static_cast<UINT>(i), buf, static_cast<int>(std::size(buf)), MF_BYPOSITION);
+            if (len > 0 && wcsncmp(buf, L"MT 文件快传", 7) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // IContextMenu: either Direct Dynamic Takeover (single crisp item -> cursor-anchored live flyout)
     // or Live Cascading Submenu (triggers real-time peer burst from MTQuickTransfer.exe).
     HRESULT STDMETHODCALLTYPE QueryContextMenu(HMENU hmenu, UINT indexMenu, UINT idCmdFirst, UINT idCmdLast, UINT uFlags) override {
-        if (uFlags & CMF_DEFAULTONLY) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
-        if (selected_paths_.empty()) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
+        // Ignore CMF_DEFAULTONLY and CMF_VERBSONLY (matches Windows CopyAsPath/SendTo on AllFilesystemObjects,
+        // preventing Explorer from inserting a second copy for .lnk shortcut targets), plus HMENU dedup guard.
+        if (uFlags & (CMF_DEFAULTONLY | CMF_VERBSONLY)) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
+        if (selected_paths_.empty() || menu_has_mtqt_item(hmenu)) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
 
         actions_.clear();
         UINT cur_id = idCmdFirst;
