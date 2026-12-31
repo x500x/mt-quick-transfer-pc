@@ -53,6 +53,7 @@ add_executable(MTQuickTransfer WIN32
     src/app/qr_capture.cpp
     src/app/drop_window.cpp
     src/app/quick_flyout.cpp
+    src/app/receive_ui.cpp
     src/app/transfer_dialog.cpp
     src/app/main_window.cpp
     src/app/app.rc

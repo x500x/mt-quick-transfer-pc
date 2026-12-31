@@ -34,8 +34,33 @@ constexpr int BTN_ADDR_RECV    = 1201;
 constexpr int BTN_ADDR_SAVEDIR = 1202;
 constexpr int BTN_ADDR_WL      = 1203;
 
+constexpr int BTN_STATUS_RECENT = 1301;
+
 constexpr UINT_PTR TIMER_BG_SCAN      = 101;
 constexpr UINT_PTR TIMER_PROMOTE_TRAY = 102;
+
+std::wstring truncate_menu_label(const std::wstring& raw, size_t max_chars = 28) {
+    std::wstring clean;
+    clean.reserve(raw.size());
+    bool prev_ws = false;
+    for (wchar_t c : raw) {
+        if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+        if (c == L' ') {
+            if (clean.empty() || prev_ws) continue;
+            prev_ws = true;
+            clean.push_back(L' ');
+        } else {
+            prev_ws = false;
+            clean.push_back(c);
+        }
+    }
+    while (!clean.empty() && clean.back() == L' ') clean.pop_back();
+    if (clean.size() > max_chars) {
+        clean.resize(max_chars);
+        clean += L"…";
+    }
+    return clean;
+}
 
 struct OfferPromptSync {
     TransferOffer            offer;
@@ -197,6 +222,8 @@ MainWindow::~MainWindow() {
     ipc_server_.stop();
     peer_monitor_.stop();
     if (receiver_) receiver_->stop();
+    toast_mgr_.close_all();
+    close_all_received_text_windows();
     quick_flyout_.hide();
     drop_window_.destroy();
     remove_tray();
@@ -444,6 +471,53 @@ void MainWindow::reload_whitelist_cache() {
     }
 }
 
+void MainWindow::record_recent_receive(RecentReceiveItem item) {
+    recent_receives_.insert(recent_receives_.begin(), std::move(item));
+    if (recent_receives_.size() > 10) recent_receives_.resize(10);
+}
+
+void MainWindow::open_recent_receive(size_t index) {
+    if (index >= recent_receives_.size()) return;
+    const auto& item = recent_receives_[index];
+    if (item.is_text) {
+        ReceivedTextPayload p;
+        p.sender_name = item.sender_name;
+        p.text_utf8   = item.text_content;
+        p.syntax      = item.text_syntax;
+        p.save_dir    = item.save_dir.empty() ? save_dir_ : item.save_dir;
+        p.time_str    = item.time_str;
+        show_received_text_window(p);
+    } else {
+        reveal_paths_in_explorer(item.saved_paths, item.save_dir.empty() ? save_dir_ : item.save_dir);
+    }
+}
+
+void MainWindow::append_recent_menu_items(HMENU menu, UINT id_latest, UINT id_sub_base) const {
+    if (recent_receives_.empty()) return;
+
+    const auto& latest = recent_receives_[0];
+    std::wstring short_title = truncate_menu_label(utf8_to_wide(latest.title), 26);
+    if (short_title.empty()) short_title = latest.is_text ? L"(空文本)" : L"文件";
+    std::wstring latest_lbl = latest.is_text
+        ? (L"查看上次文本: " + short_title)
+        : (L"打开上次文件位置: " + short_title);
+    AppendMenuW(menu, MF_STRING, id_latest, latest_lbl.c_str());
+
+    if (recent_receives_.size() > 1) {
+        HMENU sub = CreatePopupMenu();
+        for (size_t i = 0; i < recent_receives_.size() && i < 10; ++i) {
+            const auto& r = recent_receives_[i];
+            std::wstring stitle = truncate_menu_label(utf8_to_wide(r.title), 28);
+            if (stitle.empty()) stitle = r.is_text ? L"(空文本)" : L"文件";
+            std::wstring row = L"[" + r.time_str + L"] " +
+                               (r.is_text ? L"文本: " : L"文件: ") + stitle;
+            AppendMenuW(sub, MF_STRING, id_sub_base + static_cast<UINT>(i), row.c_str());
+        }
+        std::wstring sub_lbl = L"最近接收 (" + std::to_wstring(recent_receives_.size()) + L")";
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sub), sub_lbl.c_str());
+    }
+}
+
 void MainWindow::show_tray_menu() {
     if (tray_menu_open_) return;
     tray_menu_open_ = true;
@@ -468,6 +542,7 @@ void MainWindow::show_tray_menu() {
 
     AppendMenuW(m, MF_STRING, IDM_TRAY_SETTINGS, L"设置...");
     AppendMenuW(m, MF_STRING, IDM_TRAY_OPEN_SAVEDIR, L"打开保存目录");
+    append_recent_menu_items(m, IDM_TRAY_LAST_RECV, IDM_TRAY_RECENT_BASE);
     if (recv_on) {
         AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW_QR, L"查看接收二维码...");
     }
@@ -528,6 +603,15 @@ void MainWindow::show_tray_menu() {
     PostMessageW(menu_host, WM_NULL, 0, 0); // KB135788: ensure reliable menu dismissal
     DestroyMenu(m);
     tray_menu_open_ = false;
+
+    if (cmd == IDM_TRAY_LAST_RECV) {
+        open_recent_receive(0);
+        return;
+    }
+    if (cmd >= IDM_TRAY_RECENT_BASE && cmd < IDM_TRAY_RECENT_BASE + static_cast<int>(recent_receives_.size())) {
+        open_recent_receive(static_cast<size_t>(cmd - IDM_TRAY_RECENT_BASE));
+        return;
+    }
 
     if (cmd >= IDM_TRAY_PEER_BASE && cmd < IDM_TRAY_PEER_BASE + static_cast<int>(peers.size())) {
         const auto& p = peers[cmd - IDM_TRAY_PEER_BASE];
@@ -836,10 +920,6 @@ bool MainWindow::start_receiver(bool show_qr_after) {
         // Permanent Whitelist: auto-accept immediately without blocking dialog!
         if (is_device_whitelisted(offer.sender_fingerprint)) {
             add_device_to_whitelist(offer.sender_fingerprint, offer.sender_name, offer.sender_device_type);
-            {
-                std::lock_guard<std::mutex> lk(auto_acc_mtx_);
-                auto_accepted_ids_.insert(offer.transfer_id);
-            }
             return true;
         }
         auto sync = std::make_shared<OfferPromptSync>();
@@ -896,6 +976,7 @@ void MainWindow::show_receive_menu(RECT btn_rect) {
         AppendMenuW(m, MF_STRING, IDM_RECV_SHOW_QR, L"查看接收二维码...");
     }
     AppendMenuW(m, MF_STRING, IDM_RECV_OPEN_DIR, L"打开保存目录");
+    append_recent_menu_items(m, IDM_RECV_LAST_RECV, IDM_RECV_RECENT_BASE);
     AppendMenuW(m, MF_STRING, IDM_RECV_SETTINGS, L"设置...");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_RECV_TOGGLE, running ? L"暂停接收" : L"开启接收");
@@ -905,7 +986,11 @@ void MainWindow::show_receive_menu(RECT btn_rect) {
     int cmd = TrackPopupMenu(m, TPM_LEFTALIGN | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd_, nullptr);
     DestroyMenu(m);
 
-    if (cmd == IDM_RECV_SHOW_QR && running && !recv_qr_open_) {
+    if (cmd == IDM_RECV_LAST_RECV) {
+        open_recent_receive(0);
+    } else if (cmd >= IDM_RECV_RECENT_BASE && cmd < IDM_RECV_RECENT_BASE + static_cast<int>(recent_receives_.size())) {
+        open_recent_receive(static_cast<size_t>(cmd - IDM_RECV_RECENT_BASE));
+    } else if (cmd == IDM_RECV_SHOW_QR && running && !recv_qr_open_) {
         recv_qr_open_ = true;
         show_receive_qr_dialog(hwnd_, receiver_->get_qr_payload(), device_name_,
                                receiver_->listen_port(), identity_->fingerprint(), save_dir_);
@@ -1312,6 +1397,9 @@ void MainWindow::on_toolbar_click(int btn_id, RECT btn_rect) {
         case BTN_ADDR_WL:
             on_open_settings();
             break;
+        case BTN_STATUS_RECENT:
+            open_recent_receive(0);
+            break;
     }
 }
 
@@ -1427,6 +1515,23 @@ void MainWindow::layout_rects() {
     int status_h = scale_dpi(28, dpi);
     int list_top = col_hdr_rect_.bottom + scale_dpi(4, dpi);
     peers_area_rect_ = { cpad, list_top, cw - cpad, std::max<int>(list_top + 40, ch - status_h - scale_dpi(6, dpi)) };
+
+    // 6. Status Bar Quick-Jump Pill (visible once at least one item is received)
+    if (!recent_receives_.empty()) {
+        int proto_w = scale_dpi(114, dpi);
+        int pill_w  = scale_dpi(104, dpi);
+        int pill_h  = scale_dpi(20, dpi);
+        int sbar_top = ch - status_h;
+        int pill_y = sbar_top + (status_h - pill_h) / 2;
+        int pill_r = cw - proto_w - scale_dpi(18, dpi);
+        if (pill_r - pill_w > scale_dpi(220, dpi)) {
+            status_recent_rect_ = { pill_r - pill_w, pill_y, pill_r, pill_y + pill_h };
+        } else {
+            status_recent_rect_ = {};
+        }
+    } else {
+        status_recent_rect_ = {};
+    }
 
     peer_cards_.clear();
     auto peers = get_peers_snapshot();
@@ -1795,7 +1900,25 @@ void MainWindow::paint() {
     RECT rproto{ cw - proto_w - scale_dpi(12, dpi), sbar.top, cw - scale_dpi(12, dpi), sbar.bottom };
     cv.draw_text(L"MTQ5 · TLS 1.2", rproto, f_small, pal.text_tertiary, false, D2DCanvas::Align::Right);
 
-    RECT stxt{ rcnt.right + scale_dpi(10, dpi), sbar.top, rproto.left - scale_dpi(8, dpi), sbar.bottom };
+    int stxt_right = rproto.left - scale_dpi(8, dpi);
+    if (!recent_receives_.empty() && status_recent_rect_.right > status_recent_rect_.left) {
+        bool hov = (hover_btn_id_ == BTN_STATUS_RECENT);
+        bool is_txt = recent_receives_[0].is_text;
+        cv.fill_round_rect(status_recent_rect_, r4,
+                           hov ? pal.accent : pal.surface, 1.0f,
+                           hov ? pal.accent : pal.control_border, 1.0f);
+        COLORREF fg = hov ? pal.accent_text : pal.accent;
+        RECT ri{ status_recent_rect_.left + scale_dpi(7, dpi), status_recent_rect_.top,
+                 status_recent_rect_.left + scale_dpi(21, dpi), status_recent_rect_.bottom };
+        cv.draw_icon(is_txt ? icons::Edit : icons::FolderOpen, ri, scale_dpi_f(11.0f, dpi), fg);
+        RECT rt{ ri.right + scale_dpi(4, dpi), status_recent_rect_.top,
+                 status_recent_rect_.right - scale_dpi(5, dpi), status_recent_rect_.bottom };
+        cv.draw_text(is_txt ? L"查看上次文本" : L"定位上次文件", rt, scale_dpi_f(11.0f, dpi),
+                     hov ? pal.accent_text : pal.text_primary, hov);
+        stxt_right = status_recent_rect_.left - scale_dpi(10, dpi);
+    }
+
+    RECT stxt{ rcnt.right + scale_dpi(10, dpi), sbar.top, stxt_right, sbar.bottom };
     cv.draw_text(utf8_to_wide(status_text_), stxt, f_small, pal.text_secondary);
 
     cv.end_and_blit();
@@ -1806,6 +1929,8 @@ void MainWindow::refresh_theme() {
     auto pal = get_current_palette();
     apply_fluent_window_style(hwnd_, pal.dark, false, pal.command_bar);
     drop_window_.refresh_theme();
+    toast_mgr_.refresh_theme();
+    refresh_received_text_windows_theme();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -1914,52 +2039,89 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_RECV_DONE: {
             auto* res = reinterpret_cast<ReceiveResult*>(lp);
             if (res) {
-                bool was_auto = false;
-                {
-                    std::lock_guard<std::mutex> lk(auto_acc_mtx_);
-                    was_auto = auto_accepted_ids_.erase(res->offer.transfer_id) > 0;
-                }
-                if (res->ok) {
-                    HWND msg_owner = IsWindowVisible(hwnd_) ? hwnd_ : nullptr;
-                    UINT extra_mb = msg_owner ? 0u : (MB_SETFOREGROUND | MB_TOPMOST);
+                if (!res->accepted) {
+                    status_text_ = "已拒绝来自 " + res->offer.sender_name + " 的传输";
+                } else if (res->ok) {
+                    std::wstring now_hms = format_local_time_hms();
                     if (res->offer.is_text) {
-                        status_text_ = "已接收文本 (来自 " + res->offer.sender_name + ")";
-                        std::wstring wtext = utf8_to_wide(res->received_text);
-                        if (was_auto) {
-                            if (wtext.size() > 160) wtext = wtext.substr(0, 160) + L"...";
-                            show_tray_balloon(L"收到文本 - " + utf8_to_wide(res->offer.sender_name), wtext);
-                        } else {
-                            if (wtext.size() > 800) wtext = wtext.substr(0, 800) + L"...";
-                            MessageBoxW(msg_owner,
-                                (L"来自 " + utf8_to_wide(res->offer.sender_name) + L" 的文本:\n\n" + wtext).c_str(),
-                                L"接收文本", MB_ICONINFORMATION | extra_mb);
-                        }
+                        size_t char_cnt = utf16_len(res->received_text);
+                        status_text_ = "已接收文本 (来自 " + res->offer.sender_name + "，" +
+                                       std::to_string(char_cnt) + " 字符)";
+
+                        RecentReceiveItem rec;
+                        rec.is_text      = true;
+                        rec.sender_name  = res->offer.sender_name;
+                        rec.title        = res->offer.title.empty()
+                                           ? compute_text_preview(res->received_text)
+                                           : res->offer.title;
+                        rec.save_dir     = save_dir_;
+                        rec.text_content = res->received_text;
+                        rec.text_syntax  = res->offer.text_syntax;
+                        rec.entry_count  = 1;
+                        rec.total_bytes  = res->bytes_transferred;
+                        rec.time_str     = now_hms;
+                        record_recent_receive(std::move(rec));
+
+                        ReceivedTextPayload payload;
+                        payload.sender_name = res->offer.sender_name;
+                        payload.text_utf8   = res->received_text;
+                        payload.syntax      = res->offer.text_syntax;
+                        payload.save_dir    = save_dir_;
+                        payload.time_str    = now_hms;
+                        show_received_text_window(payload);
                     } else {
+                        std::wstring actual_dir = save_dir_;
+                        if (!res->saved_top_paths.empty()) {
+                            std::wstring pdir = get_parent_dir_of(res->saved_top_paths[0]);
+                            if (!pdir.empty()) actual_dir = std::move(pdir);
+                        }
+
+                        std::string title_u8;
+                        if (res->saved_top_paths.size() == 1) {
+                            title_u8 = wide_to_utf8(get_path_basename(res->saved_top_paths[0]));
+                        } else if (!res->saved_top_paths.empty()) {
+                            title_u8 = wide_to_utf8(get_path_basename(res->saved_top_paths[0])) +
+                                       " 等 " + std::to_string(res->saved_top_paths.size()) + " 项";
+                        } else {
+                            title_u8 = "共 " + std::to_string(res->offer.entry_count) + " 项";
+                        }
+
                         std::string skip_note = (res->skipped_count > 0)
                             ? ("，跳过 " + std::to_string(res->skipped_count) + " 个同名文件")
                             : "";
-                        std::wstring wskip_note = (res->skipped_count > 0)
-                            ? (L"，跳过 " + std::to_wstring(res->skipped_count) + L" 个同名文件")
-                            : L"";
-                        status_text_ = "已接收 " + std::to_string(res->offer.entry_count) + " 项" + skip_note +
-                                       " -> " + wide_to_utf8(save_dir_);
-                        if (was_auto) {
-                            show_tray_balloon(L"接收完成 - " + utf8_to_wide(res->offer.sender_name),
-                                              L"共 " + std::to_wstring(res->offer.entry_count) + L" 项" + wskip_note +
-                                              L"\n" + save_dir_);
-                        } else {
-                            int ans = MessageBoxW(msg_owner,
-                                (L"已接收来自 " + utf8_to_wide(res->offer.sender_name) + L" 的 " +
-                                 std::to_wstring(res->offer.entry_count) + L" 项" + wskip_note +
-                                 L"\n保存位置: " + save_dir_ + L"\n\n是否打开保存目录？").c_str(),
-                                L"接收完成", MB_YESNO | MB_ICONINFORMATION | extra_mb);
-                            if (ans == IDYES) {
-                                ShellExecuteW(msg_owner, L"open", save_dir_.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                            }
-                        }
+                        status_text_ = "已接收 " + title_u8 + skip_note + " -> " + wide_to_utf8(actual_dir);
+
+                        RecentReceiveItem rec;
+                        rec.is_text       = false;
+                        rec.sender_name   = res->offer.sender_name;
+                        rec.title         = title_u8;
+                        rec.save_dir      = actual_dir;
+                        rec.saved_paths   = res->saved_top_paths;
+                        rec.entry_count   = res->offer.entry_count;
+                        rec.total_bytes   = res->bytes_transferred;
+                        rec.skipped_count = res->skipped_count;
+                        rec.time_str      = now_hms;
+                        record_recent_receive(std::move(rec));
+
+                        FileToastInfo toast;
+                        toast.ok            = true;
+                        toast.sender_name   = res->offer.sender_name;
+                        toast.save_dir      = actual_dir;
+                        toast.saved_paths   = res->saved_top_paths;
+                        toast.entry_count   = res->offer.entry_count;
+                        toast.total_bytes   = res->bytes_transferred;
+                        toast.skipped_count = res->skipped_count;
+                        toast.time_str      = now_hms;
+                        toast_mgr_.show_file_toast(toast);
                     }
-                } else if (res->accepted) {
+                } else {
                     status_text_ = "接收失败: " + res->error;
+                    FileToastInfo err_toast;
+                    err_toast.ok          = false;
+                    err_toast.sender_name = res->offer.sender_name;
+                    err_toast.error_text  = res->error;
+                    err_toast.time_str    = format_local_time_hms();
+                    toast_mgr_.show_file_toast(err_toast);
                 }
                 delete res;
                 InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1994,6 +2156,14 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                 }
             } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
                 show_tray_menu();
+            } else if (ev == NIN_BALLOONUSERCLICK) {
+                if (!recent_receives_.empty()) {
+                    open_recent_receive(0);
+                } else {
+                    ShowWindow(hwnd_, SW_RESTORE);
+                    ShowWindow(hwnd_, SW_SHOW);
+                    SetForegroundWindow(hwnd_);
+                }
             }
             return 0;
         }
@@ -2023,6 +2193,10 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
                 for (const auto& b : queue_btns_) {
                     if (PtInRect(&b.rect, pt)) { new_btn = b.id; break; }
                 }
+            }
+            if (!new_btn && status_recent_rect_.right > status_recent_rect_.left &&
+                PtInRect(&status_recent_rect_, pt)) {
+                new_btn = BTN_STATUS_RECENT;
             }
             int new_peer = -1;
             bool new_send = false;
@@ -2063,6 +2237,11 @@ LRESULT MainWindow::handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
             }
             for (const auto& b : queue_btns_) {
                 if (PtInRect(&b.rect, pt)) { on_toolbar_click(b.id, b.rect); return 0; }
+            }
+            if (status_recent_rect_.right > status_recent_rect_.left &&
+                PtInRect(&status_recent_rect_, pt)) {
+                on_toolbar_click(BTN_STATUS_RECENT, status_recent_rect_);
+                return 0;
             }
             if (PtInRect(&peers_area_rect_, pt)) {
                 auto peers = get_peers_snapshot();

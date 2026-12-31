@@ -8,6 +8,7 @@
 
 #include "app/drop_window.h"
 #include "app/quick_flyout.h"
+#include "app/receive_ui.h"
 #include "core/discovery.h"
 #include "core/ipc.h"
 #include "core/protocol.h"
@@ -59,6 +60,20 @@ private:
         RECT   send_btn_rect{};
     };
 
+    struct RecentReceiveItem {
+        bool                      is_text = false;
+        std::string               sender_name;
+        std::string               title;
+        std::wstring              save_dir;
+        std::vector<std::wstring> saved_paths;
+        std::string               text_content;
+        std::string               text_syntax;
+        int32_t                   entry_count = 0;
+        int64_t                   total_bytes = 0;
+        int32_t                   skipped_count = 0;
+        std::wstring              time_str;
+    };
+
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT handle_msg(UINT msg, WPARAM wp, LPARAM lp);
 
@@ -71,6 +86,9 @@ private:
     bool start_receiver(bool show_qr_after = false);
     void stop_receiver();
     void reload_whitelist_cache();
+    void record_recent_receive(RecentReceiveItem item);
+    void open_recent_receive(size_t index);
+    void append_recent_menu_items(HMENU menu, UINT id_latest, UINT id_sub_base) const;
 
     void start_lan_scan(bool silent = false);
     void update_peers_list(std::vector<PeerEndpoint> peers);
@@ -116,13 +134,13 @@ private:
     DropTargetImpl*                        drop_target_ = nullptr;
     FloatingDropWindow                     drop_window_;
     QuickFlyoutWindow                      quick_flyout_;
+    ReceiveToastManager                    toast_mgr_;
     IpcServer                              ipc_server_;
     ContinuousPeerMonitor                  peer_monitor_;
     std::unique_ptr<QuickTransferReceiver> receiver_;
     std::wstring                           save_dir_;
+    std::vector<RecentReceiveItem>         recent_receives_;
     std::set<std::string>                  whitelisted_fps_;
-    std::mutex                             auto_acc_mtx_;
-    std::set<std::string>                  auto_accepted_ids_;
 
     // Peer discovery state
     std::mutex                             peers_mtx_;
@@ -153,6 +171,7 @@ private:
     RECT                                   drop_zone_rect_{};
     RECT                                   col_hdr_rect_{};
     RECT                                   peers_area_rect_{};
+    RECT                                   status_recent_rect_{};
     std::vector<PeerCardRect>              peer_cards_;
 };
 

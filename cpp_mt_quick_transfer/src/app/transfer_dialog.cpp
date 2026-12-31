@@ -375,7 +375,7 @@ LRESULT CALLBACK OfferDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st->bg_brush = CreateSolidBrush(pal.bg);
 
             st->chk_trust = CreateWindowExW(0, L"BUTTON",
-                L"以后自动接收此设备的文件",
+                L"以后自动接收此设备的传输",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
                 scale_dpi(18, dpi), scale_dpi(240, dpi), scale_dpi(430, dpi), scale_dpi(24, dpi),
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_OFFER_TRUST_PERM)), nullptr, nullptr);
